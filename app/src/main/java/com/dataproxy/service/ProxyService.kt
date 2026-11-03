@@ -11,10 +11,15 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.dataproxy.MainActivity
 import com.dataproxy.R
+import com.dataproxy.control.ControlServer
+import com.dataproxy.network.AirplaneToggle
 import com.dataproxy.network.CellularNetworkProvider
+import com.dataproxy.network.IpRotator
+import com.dataproxy.network.PublicIpProbe
 import com.dataproxy.proxy.AuthConfig
 import com.dataproxy.proxy.ConnectionRegistry
 import com.dataproxy.proxy.Socks5Server
@@ -30,6 +35,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.lang.reflect.InvocationTargetException
 
 /**
  * Long-lived host for the SOCKS5 listener.
@@ -67,7 +75,16 @@ class ProxyService : Service() {
     private val registry = ConnectionRegistry()
     private val sampler = SpeedSampler()
 
+    private val rotator by lazy {
+        IpRotator(
+            blocker = AirplaneToggle::blocker,
+            currentIp = ::probeCellularIp,
+            reconnect = ::cycleRadio,
+        )
+    }
+
     private var server: Socks5Server? = null
+    private var controlServer: ControlServer? = null
     private var startJob: Job? = null
     private var publishJob: Job? = null
     private var cellularWatchJob: Job? = null
@@ -200,6 +217,7 @@ class ProxyService : Service() {
                 return@launch
             }
             if (srv.running) {
+                startControlServer(bindAddress)
                 _state.value = State.Running(bindAddress, port)
                 acquireWakeLock()
                 startSampling()
@@ -226,10 +244,66 @@ class ProxyService : Service() {
         publishJob?.cancel(); publishJob = null
         cellularWatchJob?.cancel(); cellularWatchJob = null
         server?.stop(); server = null
+        controlServer?.stop(); controlServer = null
         cellular.stop()
         registry.reset()
         sampler.reset()
         releaseWakeLock()
+    }
+
+    /**
+     * The `POST /rotate` listener beside the SOCKS5 one. Optional: when its
+     * port is taken the proxy keeps running without remote rotation.
+     */
+    private fun startControlServer(bindAddress: String) {
+        AirplaneToggle.requestPermissionIfNeeded()
+        val ctl = ControlServer(
+            bindAddress = bindAddress,
+            port = ControlServer.DEFAULT_PORT,
+            rotator = rotator,
+            authProvider = ::currentAuthConfig,
+        )
+        try {
+            ctl.start()
+            controlServer = ctl
+        } catch (e: IOException) {
+            Log.w(TAG, "control server bind failed, rotation unavailable: ${e.message}")
+            ctl.stop()
+        }
+    }
+
+    /**
+     * Airplane off and on, then wait for cellular to come back as a new
+     * network. Our request stays registered throughout, so the callback
+     * picks the new network up; the cellular watch shows Paused meanwhile.
+     */
+    private suspend fun cycleRadio(): Boolean {
+        val old = cellular.current()
+        try {
+            AirplaneToggle.cycle()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "airplane cycle failed: ${e.message}")
+            return false
+        } catch (e: InvocationTargetException) {
+            Log.w(TAG, "Shizuku call failed: ${e.targetException}")
+            return false
+        }
+        return cellular.awaitReplaced(old, 45_000L) != null
+    }
+
+    /**
+     * Public IPv4 over cellular. A link that has just come back can fail
+     * its first request (DNS or validation still settling), so try a few
+     * times before reporting no mobile data.
+     */
+    private suspend fun probeCellularIp(): String? {
+        repeat(3) {
+            cellular.awaitAvailable(15_000L)
+                ?.let { net -> withContext(Dispatchers.IO) { PublicIpProbe.fetch(net) } }
+                ?.let { return it }
+            delay(2_000L)
+        }
+        return null
     }
 
     /**
@@ -416,6 +490,7 @@ class ProxyService : Service() {
         const val EXTRA_PORT = "extra.port"
         const val DEFAULT_PORT = 1080
 
+        private const val TAG = "ProxyService"
         private const val CHANNEL_ID = "dataproxy.status"
         private const val NOTIF_ID = 1001
 

@@ -7,6 +7,8 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -128,6 +130,20 @@ class CellularNetworkProvider(context: Context) {
                 runCatching { cm.unregisterNetworkCallback(watcher) }
             }
         }
+    }
+
+    /** The cellular network currently held, or null while there is none. */
+    fun current(): Network? = cellular
+
+    /**
+     * Suspend until our request is satisfied by a network other than [old],
+     * i.e. the link came back after an airplane cycle. Null on timeout.
+     *
+     * Watches [state] rather than [awaitAvailable], which returns the cached
+     * handle at once and so would hand back [old] if onLost has not landed.
+     */
+    suspend fun awaitReplaced(old: Network?, timeoutMs: Long): Network? = withTimeoutOrNull(timeoutMs) {
+        state.mapNotNull { (it as? State.Available)?.network }.first { it != old }
     }
 
     private val dns = CellularDnsResolver(
