@@ -196,6 +196,7 @@ class ProxyService : Service() {
                 },
                 authProvider = ::currentAuthConfig,
                 maxConnectionsProvider = ::currentMaxConnections,
+                preferIpv6Provider = ::currentPreferIpv6,
             )
             server = srv
             srv.start()
@@ -469,6 +470,11 @@ class ProxyService : Service() {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getInt(PREF_MAX_CONNECTIONS, Socks5Server.DEFAULT_MAX_CONNECTIONS)
 
+    /** Read live per connection, so the toggle needs no proxy restart. */
+    private fun currentPreferIpv6(): Boolean =
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(PREF_PREFER_IPV6, false)
+
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -502,6 +508,8 @@ class ProxyService : Service() {
         // 0 means unlimited; see Socks5Server.DEFAULT_MAX_CONNECTIONS for the
         // default applied when this key is absent.
         const val PREF_MAX_CONNECTIONS = "max_connections"
+        // Try IPv6 addresses before IPv4 when the cellular link has IPv6. Off by default.
+        const val PREF_PREFER_IPV6 = "prefer_ipv6"
         // Last-chosen listen address + port. Written by MainViewModel; read by
         // BootReceiver so an auto-start uses the same endpoint as the UI.
         const val PREF_BIND_ADDRESS = "bind_address"

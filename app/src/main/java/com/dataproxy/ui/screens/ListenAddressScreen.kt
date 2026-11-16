@@ -30,6 +30,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +74,7 @@ fun ListenAddressScreen(
     val bindAddress by viewModel.bindAddress.collectAsStateWithLifecycle()
     val port by viewModel.port.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
+    val preferIpv6 by viewModel.preferIpv6.collectAsStateWithLifecycle()
 
     val canEdit = when (serviceState) {
         is ProxyService.State.Stopped, is ProxyService.State.Error -> true
@@ -132,6 +135,48 @@ fun ListenAddressScreen(
             port = port,
             enabled = canEdit,
             onChange = viewModel::selectPort,
+        )
+        Spacer(Modifier.height(10.dp))
+        PreferIpv6Row(enabled = preferIpv6, onToggle = viewModel::setPreferIpv6)
+    }
+}
+
+@Composable
+private fun PreferIpv6Row(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceMid)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+            .clickable { onToggle(!enabled) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Prefer IPv6",
+                color = TextPrimary,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (enabled) "IPv6 first, IPv4 as fallback" else "Resolved order (IPv4 first)",
+                color = TextSecondary,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = SurfaceLow,
+                checkedTrackColor = Accent,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceLow,
+                uncheckedBorderColor = OutlineStrong,
+            ),
         )
     }
 }

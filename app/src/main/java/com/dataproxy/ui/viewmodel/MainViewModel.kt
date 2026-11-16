@@ -82,6 +82,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val maxConnections: StateFlow<Int> = _maxConnections.asStateFlow()
 
+    private val _preferIpv6 = MutableStateFlow(
+        prefs.getBoolean(ProxyService.PREF_PREFER_IPV6, false)
+    )
+    val preferIpv6: StateFlow<Boolean> = _preferIpv6.asStateFlow()
+
     private val _themeMode = MutableStateFlow(
         ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null))
     )
@@ -172,6 +177,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val clamped = value.coerceAtLeast(0)
         _maxConnections.value = clamped
         prefs.edit().putInt(ProxyService.PREF_MAX_CONNECTIONS, clamped).apply()
+    }
+
+    fun setPreferIpv6(enabled: Boolean) {
+        _preferIpv6.value = enabled
+        prefs.edit().putBoolean(ProxyService.PREF_PREFER_IPV6, enabled).apply()
     }
 
     fun setAutoStartOnBoot(enabled: Boolean) {

@@ -29,6 +29,7 @@ class Socks5Connection(
     private val registry: ConnectionRegistry,
     private val scope: CoroutineScope,
     private val authProvider: () -> AuthConfig = { AuthConfig.Disabled },
+    private val preferIpv6Provider: () -> Boolean = { false },
 ) {
 
     // Written by this connection's coroutine, read by Socks5Server.stop() on
@@ -242,8 +243,7 @@ class Socks5Connection(
         // client the destination is unreachable *from this network*, rather
         // than that the name could not be resolved, the latter is what makes
         // clients retry the lookup themselves, off-network.
-        val usable = if (cellular.hasIpv6()) candidates
-        else candidates.filter { it !is java.net.Inet6Address }
+        val usable = orderCandidates(candidates, cellular.hasIpv6(), preferIpv6Provider())
         if (usable.isEmpty()) {
             Log.d(TAG, "$target resolved to IPv6 only; cellular link is IPv4-only")
             reply(output, REP_NETWORK_UNREACHABLE); return null

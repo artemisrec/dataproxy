@@ -42,6 +42,8 @@ class Socks5Server(
     // proxy is running takes effect on the very next accept() with no
     // restart needed.
     private val maxConnectionsProvider: () -> Int = { DEFAULT_MAX_CONNECTIONS },
+    // Read live per connection, like the cap: no restart needed.
+    private val preferIpv6Provider: () -> Boolean = { false },
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -150,6 +152,7 @@ class Socks5Server(
                         registry = registry,
                         scope = scope,
                         authProvider = authProvider,
+                        preferIpv6Provider = preferIpv6Provider,
                     )
                     liveConnections.add(conn)
                     // Re-check after publishing. stop() clears `running`
