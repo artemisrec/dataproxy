@@ -12,6 +12,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dataproxy.network.CellularNetworkProvider
 import com.dataproxy.network.CellularTechMonitor
+import com.dataproxy.network.GatewayEndpoint
+import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.NetworkInterfaceLister
 import com.dataproxy.proxy.ConnectionRegistry
 import com.dataproxy.proxy.Socks5Server
@@ -87,6 +89,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val preferIpv6: StateFlow<Boolean> = _preferIpv6.asStateFlow()
 
+    private val _gatewayEnabled = MutableStateFlow(
+        prefs.getBoolean(ProxyService.PREF_GATEWAY_ENABLED, false)
+    )
+    val gatewayEnabled: StateFlow<Boolean> = _gatewayEnabled.asStateFlow()
+
+    private val _gatewayUrl = MutableStateFlow(
+        prefs.getString(ProxyService.PREF_GATEWAY_URL, null) ?: GatewayEndpoint.DEFAULT_URL
+    )
+    val gatewayUrl: StateFlow<String> = _gatewayUrl.asStateFlow()
+
+    private val _gatewayToken = MutableStateFlow(
+        prefs.getString(ProxyService.PREF_GATEWAY_TOKEN, "") ?: ""
+    )
+    val gatewayToken: StateFlow<String> = _gatewayToken.asStateFlow()
+
+    private val _gatewayStatus = MutableStateFlow<GatewayStatus>(GatewayStatus.Off)
+    val gatewayStatus: StateFlow<GatewayStatus> = _gatewayStatus.asStateFlow()
+
     private val _themeMode = MutableStateFlow(
         ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null))
     )
@@ -124,6 +144,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         collectors += service.totals.onEach { _totals.value = it }.launchIn(viewModelScope)
         collectors += service.rates.onEach { _rates.value = it }.launchIn(viewModelScope)
         collectors += service.cellularState.onEach { _cellular.value = it }.launchIn(viewModelScope)
+        collectors += service.gatewayStatus.onEach { _gatewayStatus.value = it }.launchIn(viewModelScope)
     }
 
     fun bind() {
@@ -182,6 +203,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setPreferIpv6(enabled: Boolean) {
         _preferIpv6.value = enabled
         prefs.edit().putBoolean(ProxyService.PREF_PREFER_IPV6, enabled).apply()
+    }
+
+    fun setGatewayEnabled(enabled: Boolean) {
+        _gatewayEnabled.value = enabled
+        prefs.edit().putBoolean(ProxyService.PREF_GATEWAY_ENABLED, enabled).apply()
+    }
+
+    fun setGatewayUrl(value: String) {
+        _gatewayUrl.value = value
+        prefs.edit().putString(ProxyService.PREF_GATEWAY_URL, value).apply()
+    }
+
+    fun setGatewayToken(value: String) {
+        _gatewayToken.value = value
+        prefs.edit().putString(ProxyService.PREF_GATEWAY_TOKEN, value).apply()
     }
 
     fun setAutoStartOnBoot(enabled: Boolean) {

@@ -2,6 +2,8 @@ package com.dataproxy.control
 
 import android.util.Log
 import com.dataproxy.network.IpRotator
+import com.dataproxy.network.RotationGate
+import com.dataproxy.network.RotationReport
 import com.dataproxy.proxy.AuthConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +37,7 @@ import java.util.Base64
 class ControlServer(
     private val bindAddress: String,
     private val port: Int,
-    private val rotator: IpRotator,
+    private val rotation: RotationGate,
     private val authProvider: () -> AuthConfig,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -107,35 +109,31 @@ class ControlServer(
      */
     @Synchronized
     private fun begin(): Pair<Int, JSONObject> {
-        if (job?.isActive == true) {
-            return 409 to JSONObject().put("error", "a rotation is already running").put("id", rotationId)
+        // The gate is shared with the gateway tunnel, so this also refuses
+        // while a gateway-requested rotation runs.
+        val attempt = rotation.tryStart(
+            scope,
+            onStart = {
+                rotationId++
+                lastResult = null
+            },
+            onDone = { lastResult = it },
+        )
+        return when (attempt) {
+            is RotationGate.Attempt.Started -> {
+                job = attempt.job
+                202 to JSONObject().put("id", rotationId).put("rotating", true)
+            }
+            RotationGate.Attempt.Busy ->
+                409 to JSONObject().put("error", RotationGate.BUSY).put("id", rotationId)
+            is RotationGate.Attempt.Blocked -> 503 to JSONObject().put("error", attempt.reason)
         }
-        rotator.blocker()?.let { return 503 to JSONObject().put("error", it) }
-        rotationId++
-        lastResult = null
-        job = scope.launch { lastResult = rotator.rotate() }
-        return 202 to JSONObject().put("id", rotationId).put("rotating", true)
     }
 
     @Synchronized
     private fun status(): JSONObject {
         val body = JSONObject().put("id", rotationId).put("rotating", job?.isActive == true)
-        when (val result = lastResult) {
-            is IpRotator.Result.Rotated -> body
-                .put("old_ip", result.oldIp)
-                .put("new_ip", result.newIp)
-                .put("attempts", result.attempts)
-                .put("seconds", result.millis / 1000.0)
-            is IpRotator.Result.Unchanged -> body
-                .put("old_ip", result.ip)
-                .put("new_ip", result.ip)
-                .put("attempts", result.attempts)
-                .put("seconds", result.millis / 1000.0)
-                .put("error", "the carrier handed back the same IP")
-            is IpRotator.Result.NotReady -> body.put("error", result.reason)
-            IpRotator.Result.NoMobileData -> body.put("error", "mobile data did not come back")
-            null -> Unit
-        }
+        lastResult?.let { RotationReport.of(rotationId, it).writeFields(body) }
         return body
     }
 

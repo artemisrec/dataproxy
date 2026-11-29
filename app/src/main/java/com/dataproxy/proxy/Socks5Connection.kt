@@ -30,6 +30,15 @@ class Socks5Connection(
     private val scope: CoroutineScope,
     private val authProvider: () -> AuthConfig = { AuthConfig.Disabled },
     private val preferIpv6Provider: () -> Boolean = { false },
+    /**
+     * Set for connections that arrive through the call-in gateway
+     * ([com.dataproxy.network.GatewayTunnel]): they show under this name in
+     * the registry instead of the client IP (which would be the gateway's),
+     * UDP ASSOCIATE answers REP_COMMAND_NOT_SUPPORTED (a UDP relay cannot
+     * reach a client behind the tunnel), and either end closing closes the
+     * other, as the protocol says, since a TLS socket cannot half-close.
+     */
+    private val tunnelLabel: String? = null,
 ) {
 
     // Written by this connection's coroutine, read by Socks5Server.stop() on
@@ -61,7 +70,9 @@ class Socks5Connection(
 
             when (req.cmd) {
                 CMD_CONNECT -> handleConnect(req.target, output)
-                CMD_UDP_ASSOCIATE -> handleUdpAssociate(input, output)
+                CMD_UDP_ASSOCIATE ->
+                    if (tunnelLabel != null) reply(output, REP_COMMAND_NOT_SUPPORTED)
+                    else handleUdpAssociate(input, output)
                 else -> reply(output, REP_COMMAND_NOT_SUPPORTED)
             }
         } catch (t: Throwable) {
@@ -207,7 +218,7 @@ class Socks5Connection(
             ?.port ?: 0
 
         entry = registry.open(
-            clientHost = clientHost,
+            clientHost = tunnelLabel ?: clientHost,
             clientPort = clientPort,
             target = target.display(),
         )
@@ -424,9 +435,15 @@ class Socks5Connection(
             // peer closed
         } finally {
             runCatching { sink.flush() }
-            // Half-close so the peer's reader sees EOF without us closing the
-            // socket, the other direction may still be carrying data.
-            runCatching { if (!sinkSocket.isOutputShutdown) sinkSocket.shutdownOutput() }
+            if (tunnelLabel != null) {
+                // Tunnelled: no half-close over TLS, and the protocol pipes
+                // closes through whole, so end both directions.
+                closeQuietly()
+            } else {
+                // Half-close so the peer's reader sees EOF without us closing the
+                // socket, the other direction may still be carrying data.
+                runCatching { if (!sinkSocket.isOutputShutdown) sinkSocket.shutdownOutput() }
+            }
         }
     }
 

@@ -18,10 +18,20 @@ import com.dataproxy.R
 import com.dataproxy.control.ControlServer
 import com.dataproxy.network.AirplaneToggle
 import com.dataproxy.network.CellularNetworkProvider
+import com.dataproxy.network.CellularTechMonitor
+import com.dataproxy.network.GatewayEndpoint
+import com.dataproxy.network.GatewayStatus
+import com.dataproxy.network.GatewayTunnel
 import com.dataproxy.network.IpRotator
+import com.dataproxy.network.PhoneInfo
 import com.dataproxy.network.PublicIpProbe
+import com.dataproxy.network.RotationGate
+import com.dataproxy.network.RotationReport
+import com.dataproxy.network.WifiNetworkLink
+import com.dataproxy.network.gatewayConfigProblem
 import com.dataproxy.proxy.AuthConfig
 import com.dataproxy.proxy.ConnectionRegistry
+import com.dataproxy.proxy.Socks5Connection
 import com.dataproxy.proxy.Socks5Server
 import com.dataproxy.proxy.SpeedSampler
 import com.dataproxy.util.ByteFormatter
@@ -38,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Long-lived host for the SOCKS5 listener.
@@ -83,8 +94,24 @@ class ProxyService : Service() {
         )
     }
 
+    /** One rotation at a time, whether the LAN ControlServer or the gateway asked. */
+    private val rotationGate by lazy { RotationGate(rotator, onResult = ::rememberRotatedIp) }
+
+    // Lazy for the same reason as `cellular`: applicationContext is null
+    // during <init>.
+    private val wifi by lazy { WifiNetworkLink(applicationContext) }
+    private val techMonitor by lazy { CellularTechMonitor(applicationContext) }
+
+    /** Repeated in every gateway hello; kept across proxy restarts. */
+    private val lastGatewayRotation = AtomicReference<RotationReport?>(null)
+
+    /** Public cellular IP for the gateway hello: probed when the tunnel starts, updated by rotations. */
+    @Volatile private var knownPublicIp: String? = null
+
     private var server: Socks5Server? = null
     private var controlServer: ControlServer? = null
+    private var gateway: GatewayTunnel? = null
+    private var gatewayIpJob: Job? = null
     private var startJob: Job? = null
     private var publishJob: Job? = null
     private var cellularWatchJob: Job? = null
@@ -97,6 +124,9 @@ class ProxyService : Service() {
     val rates: StateFlow<SpeedSampler.Rates> = sampler.rates
     // Computed: defers cellular's by-lazy init until first read (post-onCreate).
     val cellularState: StateFlow<CellularNetworkProvider.State> get() = cellular.state
+
+    private val _gatewayStatus = MutableStateFlow<GatewayStatus>(GatewayStatus.Off)
+    val gatewayStatus: StateFlow<GatewayStatus> = _gatewayStatus.asStateFlow()
 
     sealed interface State {
         data object Stopped : State
@@ -219,6 +249,7 @@ class ProxyService : Service() {
             }
             if (srv.running) {
                 startControlServer(bindAddress)
+                startGateway()
                 _state.value = State.Running(bindAddress, port)
                 acquireWakeLock()
                 startSampling()
@@ -235,8 +266,9 @@ class ProxyService : Service() {
     }
 
     /**
-     * Cancel every coroutine, close the server, unregister the cellular
-     * callback, drop the process network binding, and reset counters. Called
+     * Cancel every coroutine, close the server and the gateway tunnel (with
+     * its claimed connections), unregister the cellular and Wi-Fi callbacks,
+     * drop the process network binding, and reset counters. Called
      * on both start (to wipe leftover state) and stop. Idempotent.
      */
     private fun fullCleanup() {
@@ -246,6 +278,10 @@ class ProxyService : Service() {
         cellularWatchJob?.cancel(); cellularWatchJob = null
         server?.stop(); server = null
         controlServer?.stop(); controlServer = null
+        gatewayIpJob?.cancel(); gatewayIpJob = null
+        gateway?.stop(); gateway = null
+        wifi.stop()
+        _gatewayStatus.value = GatewayStatus.Off
         cellular.stop()
         registry.reset()
         sampler.reset()
@@ -261,7 +297,7 @@ class ProxyService : Service() {
         val ctl = ControlServer(
             bindAddress = bindAddress,
             port = ControlServer.DEFAULT_PORT,
-            rotator = rotator,
+            rotation = rotationGate,
             authProvider = ::currentAuthConfig,
         )
         try {
@@ -272,6 +308,75 @@ class ProxyService : Service() {
             ctl.stop()
         }
     }
+
+    /**
+     * The call-in tunnel to the ODI gateway, when enabled on the Listen
+     * screen. Settings are read here, once per proxy start. A bad URL or a
+     * missing token shows as Misconfigured instead of a tunnel that can only
+     * fail.
+     */
+    private fun startGateway() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        if (!prefs.getBoolean(PREF_GATEWAY_ENABLED, false)) return
+        val url = prefs.getString(PREF_GATEWAY_URL, null) ?: GatewayEndpoint.DEFAULT_URL
+        val token = prefs.getString(PREF_GATEWAY_TOKEN, "")?.trim().orEmpty()
+        gatewayConfigProblem(url, token)?.let {
+            _gatewayStatus.value = GatewayStatus.Misconfigured(it)
+            return
+        }
+        val endpoint = GatewayEndpoint.parse(url) ?: return
+
+        knownPublicIp = null
+        gatewayIpJob = scope.launch { probeCellularIp()?.let { knownPublicIp = it } }
+        wifi.start()
+        val tunnel = GatewayTunnel(
+            endpoint = endpoint,
+            token = token,
+            appVersion = appVersion(),
+            link = wifi,
+            rotation = rotationGate,
+            phoneInfo = ::gatewayPhoneInfo,
+            // Same handler as a LAN client: cellular DNS, cellular-bound
+            // outbound sockets, counted in the registry. Auth stays at its
+            // Disabled default, the tunnel is already authenticated.
+            onClaimed = { socket, tunnelScope ->
+                Socks5Connection(
+                    clientSocket = socket,
+                    cellular = cellular,
+                    registry = registry,
+                    scope = tunnelScope,
+                    preferIpv6Provider = ::currentPreferIpv6,
+                    tunnelLabel = GATEWAY_DEVICE_LABEL,
+                ).handle()
+            },
+            onStatus = { _gatewayStatus.value = it },
+            lastRotation = lastGatewayRotation,
+        )
+        gateway = tunnel
+        tunnel.start()
+    }
+
+    private fun gatewayPhoneInfo(): PhoneInfo {
+        val (carrier, tech) = when (val t = techMonitor.current()) {
+            is CellularTechMonitor.TechState.Tech -> t.operator.ifEmpty { null } to t.label
+            is CellularTechMonitor.TechState.OperatorOnly -> t.operator to null
+            else -> null to null
+        }
+        return PhoneInfo(publicIp = knownPublicIp, carrier = carrier, tech = tech)
+    }
+
+    private fun rememberRotatedIp(result: IpRotator.Result) {
+        when (result) {
+            is IpRotator.Result.Rotated -> knownPublicIp = result.newIp
+            is IpRotator.Result.Unchanged -> knownPublicIp = result.ip
+            else -> Unit
+        }
+    }
+
+    private fun appVersion(): String = runCatching {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName
+    }.getOrNull().orEmpty()
 
     /**
      * Airplane off and on, then wait for cellular to come back as a new
@@ -518,6 +623,13 @@ class ProxyService : Service() {
         // rebuild so a toggle made while the proxy is running takes effect
         // on the next update without a restart.
         const val PREF_RATE_UNIT = "rate_unit"
+        // Call-in gateway (Listen screen). Read once per proxy start.
+        const val PREF_GATEWAY_ENABLED = "gateway_enabled"
+        const val PREF_GATEWAY_URL = "gateway_url"
+        const val PREF_GATEWAY_TOKEN = "gateway_token"
+
+        /** How tunnelled connections show on the Devices screen. */
+        const val GATEWAY_DEVICE_LABEL = "Gateway"
 
         fun startIntent(ctx: Context, addr: String, port: Int) =
             Intent(ctx, ProxyService::class.java)

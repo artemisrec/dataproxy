@@ -49,6 +49,9 @@ class CellularTechMonitor(context: Context) {
         pollJob?.cancel(); pollJob = null
     }
 
+    /** One read on the caller's thread, without polling. Used by the gateway hello. */
+    fun current(): TechState = read()
+
     private fun read(): TechState {
         // Bind to the data subscription's TelephonyManager so a dual-SIM device
         // reports the SIM that's actually carrying data, not whichever sub

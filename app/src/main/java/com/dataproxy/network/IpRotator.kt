@@ -8,7 +8,7 @@ package com.dataproxy.network
  * The Android pieces come in as functions so the logic is testable on the
  * JVM; [com.dataproxy.service.ProxyService] wires them to [AirplaneToggle],
  * [CellularNetworkProvider] and [PublicIpProbe]. One at a time is the
- * caller's job ([com.dataproxy.control.ControlServer] holds the running job).
+ * caller's job ([RotationGate], shared by ControlServer and GatewayTunnel).
  */
 class IpRotator(
     /** Why rotation cannot run (e.g. Shizuku not running), or null. */

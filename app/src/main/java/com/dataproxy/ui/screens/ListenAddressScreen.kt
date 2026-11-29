@@ -21,9 +21,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,18 +46,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.NetworkInterfaceLister
 import com.dataproxy.service.ProxyService
 import com.dataproxy.ui.components.Pill
+import com.dataproxy.ui.components.StatusDot
 import com.dataproxy.ui.theme.Accent
 import com.dataproxy.ui.theme.Danger
+import com.dataproxy.ui.theme.Info
+import com.dataproxy.ui.theme.Warning
 import com.dataproxy.ui.theme.OutlineSoft
 import com.dataproxy.ui.theme.OutlineStrong
 import com.dataproxy.ui.theme.SurfaceLow
@@ -75,6 +86,10 @@ fun ListenAddressScreen(
     val port by viewModel.port.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val preferIpv6 by viewModel.preferIpv6.collectAsStateWithLifecycle()
+    val gatewayEnabled by viewModel.gatewayEnabled.collectAsStateWithLifecycle()
+    val gatewayUrl by viewModel.gatewayUrl.collectAsStateWithLifecycle()
+    val gatewayToken by viewModel.gatewayToken.collectAsStateWithLifecycle()
+    val gatewayStatus by viewModel.gatewayStatus.collectAsStateWithLifecycle()
 
     val canEdit = when (serviceState) {
         is ProxyService.State.Stopped, is ProxyService.State.Error -> true
@@ -104,10 +119,13 @@ fun ListenAddressScreen(
         Spacer(Modifier.height(8.dp))
         if (!canEdit) {
             HintBanner(
-                "Stop the proxy to change the listen address or port."
+                "Stop the proxy to change the listen address, port or gateway."
             )
             Spacer(Modifier.height(8.dp))
         }
+        // One scrolling column: with the Gateway card below the port and
+        // IPv6 rows, a fixed footer would leave the address list no room on
+        // small screens.
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -129,17 +147,183 @@ fun ListenAddressScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            Spacer(Modifier.height(2.dp))
+            PortField(
+                port = port,
+                enabled = canEdit,
+                onChange = viewModel::selectPort,
+            )
+            Spacer(Modifier.height(2.dp))
+            PreferIpv6Row(enabled = preferIpv6, onToggle = viewModel::setPreferIpv6)
+            GatewayCard(
+                enabled = gatewayEnabled,
+                url = gatewayUrl,
+                token = gatewayToken,
+                status = gatewayStatus,
+                editable = canEdit,
+                onToggle = viewModel::setGatewayEnabled,
+                onUrlChange = viewModel::setGatewayUrl,
+                onTokenChange = viewModel::setGatewayToken,
+            )
         }
-        Spacer(Modifier.height(10.dp))
-        PortField(
-            port = port,
-            enabled = canEdit,
-            onChange = viewModel::selectPort,
-        )
-        Spacer(Modifier.height(10.dp))
-        PreferIpv6Row(enabled = preferIpv6, onToggle = viewModel::setPreferIpv6)
     }
 }
+
+/**
+ * The call-in gateway: the phone dials out to it so a server can use this
+ * proxy from behind NAT. Settings apply at proxy start, so they are locked
+ * while it runs, like the listen address.
+ */
+@Composable
+private fun GatewayCard(
+    enabled: Boolean,
+    url: String,
+    token: String,
+    status: GatewayStatus,
+    editable: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onUrlChange: (String) -> Unit,
+    onTokenChange: (String) -> Unit,
+) {
+    var tokenVisible by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val (statusText, statusColor) = gatewayStatusLine(status, enabled)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceMid)
+            .border(1.dp, OutlineSoft, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = editable) { onToggle(!enabled) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Gateway",
+                    color = TextPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(color = statusColor)
+                    Spacer(Modifier.width(6.dp))
+                    // Two lines at most: socket errors carry both endpoints
+                    // and the timeout, which would otherwise push the fields
+                    // down on every retry.
+                    Text(
+                        text = statusText,
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                enabled = editable,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = SurfaceLow,
+                    checkedTrackColor = Accent,
+                    uncheckedThumbColor = TextSecondary,
+                    uncheckedTrackColor = SurfaceLow,
+                    uncheckedBorderColor = OutlineStrong,
+                ),
+            )
+        }
+        OutlinedTextField(
+            value = url,
+            onValueChange = { onUrlChange(it.trim()) },
+            label = { Text("Gateway URL") },
+            singleLine = true,
+            enabled = editable,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            textStyle = gatewayFieldText(),
+            colors = gatewayFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = token,
+            onValueChange = { onTokenChange(it.trim()) },
+            label = { Text("Token") },
+            singleLine = true,
+            enabled = editable,
+            visualTransformation = if (tokenVisible) VisualTransformation.None
+            else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                Row {
+                    IconButton(
+                        onClick = { clipboard.getText()?.text?.trim()?.let(onTokenChange) },
+                        enabled = editable,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = "Paste token",
+                            tint = if (editable) TextSecondary else TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                        Icon(
+                            imageVector = if (tokenVisible) Icons.Rounded.VisibilityOff
+                            else Icons.Rounded.Visibility,
+                            contentDescription = if (tokenVisible) "Hide token" else "Show token",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            },
+            textStyle = gatewayFieldText(),
+            colors = gatewayFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** The status line under the Gateway title, and its dot colour. */
+@Composable
+private fun gatewayStatusLine(status: GatewayStatus, enabled: Boolean): Pair<String, Color> = when (status) {
+    GatewayStatus.Off ->
+        (if (enabled) "Off, starts with the proxy" else "Off") to TextMuted
+    is GatewayStatus.Misconfigured -> "Not started: ${status.reason}" to Danger
+    GatewayStatus.WaitingForWifi -> "Waiting for Wi-Fi" to Warning
+    GatewayStatus.Connecting -> "Connecting" to Info
+    is GatewayStatus.Connected -> "Connected (phone ${status.phoneId}, ${status.idle} idle)" to Accent
+    is GatewayStatus.Refused -> "Refused: ${status.reason}" to Danger
+    is GatewayStatus.Reconnecting -> "Reconnecting after error: ${status.error}" to Warning
+}
+
+@Composable
+private fun gatewayFieldText() = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontSize = 14.sp,
+    color = TextPrimary,
+)
+
+@Composable
+private fun gatewayFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent,
+    unfocusedBorderColor = OutlineStrong,
+    disabledBorderColor = OutlineSoft,
+    focusedLabelColor = Accent,
+    unfocusedLabelColor = TextSecondary,
+    disabledLabelColor = TextMuted,
+    cursorColor = Accent,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    disabledTextColor = TextMuted,
+)
 
 @Composable
 private fun PreferIpv6Row(enabled: Boolean, onToggle: (Boolean) -> Unit) {

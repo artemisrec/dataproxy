@@ -255,6 +255,32 @@ These are load-bearing, break them and the app stops working.
   doesn't need a proxy restart. When disabled, only method 0x00 (no-auth)
   is offered; when enabled, only 0x02 (user/pass).
 
+## Call-in gateway (DPX1)
+
+The phone can dial OUT to an ODI-side gateway so a server can use it as a
+SOCKS5 proxy from behind NAT. The wire protocol is `docs/gateway-protocol.md`
+and is shared with the gateway (artemisrec/odi); change it there first, never
+on one side only.
+
+- **`GatewayTunnel`** (`network/`) is owned by `ProxyService`: started after
+  the listener when `gateway_enabled` is on, stopped in `fullCleanup()`. It
+  keeps one control connection and an idle pool of data connections; a
+  claimed one (`0x01`) goes to `Socks5Connection` with `tunnelLabel =
+  "Gateway"` (auth off, UDP ASSOCIATE refused, full close instead of
+  half-close, counted in the registry as device "Gateway").
+- **Tunnel sockets go over Wi-Fi only**, via `WifiNetworkLink`
+  (`registerNetworkCallback` on `TRANSPORT_WIFI`, `Network.bindSocket`,
+  `Network.getAllByName` for the gateway host). Never cellular, never
+  `bindProcessToNetwork`. No Wi-Fi: status "Waiting for Wi-Fi".
+- **`RotationGate`** is the one-rotation-at-a-time guard shared by
+  `ControlServer` and the tunnel, so the two cannot rotate at once.
+  `RotationReport` holds the result fields and error texts both report.
+- Settings (`gateway_enabled`, `gateway_url`, `gateway_token`) live on the
+  Listen screen's Gateway card and are read once per proxy start.
+- JVM tests: `GatewayProtocolTest`, `GatewayTunnelTest` (fake gateway on
+  loopback over `tcp://`). They need the real `org.json` on the test
+  classpath (`testImplementation(libs.org.json)`).
+
 ## UI conventions
 
 - **Home fits one screen, no scrolling.** Power button is 156 dp, paddings

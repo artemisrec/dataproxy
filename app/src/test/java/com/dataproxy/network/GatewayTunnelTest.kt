@@ -1,0 +1,374 @@
+package com.dataproxy.network
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.Closeable
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+/**
+ * Drives [GatewayTunnel] against an in-process fake gateway over `tcp://`
+ * on loopback. The claim handler is an echo, standing in for
+ * Socks5Connection, so no Android Network is involved.
+ */
+class GatewayTunnelTest {
+
+    private val gateway = FakeGateway()
+    private val link = LoopbackLink()
+    private val statuses = CopyOnWriteArrayList<GatewayStatus>()
+    private val tunnels = mutableListOf<GatewayTunnel>()
+
+    @After
+    fun tearDown() {
+        tunnels.forEach { it.stop() }
+        gateway.close()
+    }
+
+    private val echo: (Socket, CoroutineScope) -> Job = { socket, scope ->
+        scope.launch {
+            socket.use { s ->
+                val buf = ByteArray(1024)
+                val input = s.getInputStream()
+                val out = s.getOutputStream()
+                while (true) {
+                    val n = try { input.read(buf) } catch (e: IOException) { -1 }
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    out.flush()
+                }
+            }
+        }
+    }
+
+    private fun tunnel(
+        rotator: IpRotator = IpRotator(blocker = { null }, currentIp = { "1.1.1.1" }, reconnect = { true }),
+        lastRotation: AtomicReference<RotationReport?> = AtomicReference(null),
+        timing: GatewayTunnel.Timing = GatewayTunnel.Timing(
+            pingIntervalMs = 10_000L,
+            deadAfterMs = 30_000L,
+            backoffMs = listOf(50L),
+            dataRetryMs = 50L,
+            connectTimeoutMs = 2_000,
+            handshakeTimeoutMs = 2_000,
+        ),
+    ): GatewayTunnel = GatewayTunnel(
+        endpoint = GatewayEndpoint(tls = false, host = "127.0.0.1", port = gateway.port),
+        token = TOKEN,
+        appVersion = "1.4",
+        link = link,
+        rotation = RotationGate(rotator),
+        phoneInfo = { PhoneInfo("1.1.1.1", "Hallon", "4G") },
+        onClaimed = echo,
+        onStatus = { statuses.add(it) },
+        lastRotation = lastRotation,
+        timing = timing,
+        log = { println("tunnel: $it") },
+    ).also { tunnels += it; it.start() }
+
+    // -------------------------------------------------------------- tests
+
+    @Test
+    fun `connects, keeps its pool, pipes a claimed connection, and replaces it`() {
+        val t = tunnel()
+        val control = gateway.nextControl()
+        assertEquals("DPX1 CONTROL $TOKEN", control.firstLine)
+        assertEquals(
+            GatewayMessage.Hello("1.4", "1.1.1.1", "Hallon", "4G", null),
+            control.nextMessage(),
+        )
+
+        val first = gateway.nextData()
+        val second = gateway.nextData()
+        assertEquals("DPX1 DATA $SESSION", first.firstLine)
+        assertEquals("DPX1 DATA $SESSION", second.firstLine)
+        waitFor("two idle") { statuses.lastOrNull() == GatewayStatus.Connected("7", 2) }
+
+        // Keepalives are discarded; 0x01 claims; then the bytes are the
+        // client's own and come back through the handler.
+        first.sendBytes(0x00, 0x00, 0x01)
+        first.sendBytes(*"\u0005\u0001\u0000hello".map { it.code }.toIntArray())
+        assertEquals("\u0005\u0001\u0000hello", first.readExactly(8))
+
+        // A claim opens a replacement, so the pool stays full.
+        val replacement = gateway.nextData()
+        assertEquals("DPX1 DATA $SESSION", replacement.firstLine)
+        waitFor("pool back to two") { statuses.lastOrNull() == GatewayStatus.Connected("7", 2) }
+
+        // Control drop: idle data connections close, the claimed one keeps piping.
+        control.socket.close()
+        assertTrue("idle closed", second.readsEof())
+        assertTrue("replacement closed", replacement.readsEof())
+        first.sendBytes(*"more".map { it.code }.toIntArray())
+        assertEquals("more", first.readExactly(4))
+
+        // And the phone reconnects with a fresh control connection.
+        assertNotNull(gateway.nextControl())
+
+        t.stop()
+        assertEquals(GatewayStatus.Off, statuses.last())
+        assertTrue("claimed closed on stop", first.readsEof())
+    }
+
+    @Test
+    fun `a rotation result reaches the next hello after the link drops mid-rotation`() {
+        val proceed = CompletableDeferred<Unit>()
+        val ips = ArrayDeque(listOf("1.1.1.1", "2.2.2.2"))
+        val rotator = IpRotator(
+            blocker = { null },
+            currentIp = { ips.removeFirst() },
+            reconnect = {
+                proceed.await()
+                // Airplane mode: Wi-Fi goes away while the radio cycles.
+                link.network.value = null
+                true
+            },
+            clock = { 0L },
+        )
+        val lastRotation = AtomicReference<RotationReport?>(null)
+        tunnel(rotator = rotator, lastRotation = lastRotation)
+
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"rotate","id":5}""")
+        assertEquals(GatewayMessage.RotateStarted(5), control.nextMessage())
+        proceed.complete(Unit)
+
+        assertTrue("phone dropped the control link with Wi-Fi", control.readsEof())
+        waitFor("rotation finished") { lastRotation.get() != null }
+        waitFor("waiting for Wi-Fi") { statuses.lastOrNull() == GatewayStatus.WaitingForWifi }
+
+        link.network.value = "wifi-2"
+        val expected = RotationReport(5, "1.1.1.1", "2.2.2.2", 1, 0.0)
+        val again = gateway.nextControl()
+        assertEquals(expected, (again.nextMessage() as GatewayMessage.Hello).lastRotation)
+
+        // Repeated in every hello until a newer rotation replaces it.
+        again.socket.close()
+        val third = gateway.nextControl()
+        assertEquals(expected, (third.nextMessage() as GatewayMessage.Hello).lastRotation)
+    }
+
+    @Test
+    fun `a result is sent on the control link when it survives the rotation`() {
+        val ips = ArrayDeque(listOf("1.1.1.1", "3.3.3.3"))
+        tunnel(rotator = IpRotator({ null }, { ips.removeFirst() }, { true }, clock = { 0L }))
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"rotate","id":9}""")
+        assertEquals(GatewayMessage.RotateStarted(9), control.nextMessage())
+        assertEquals(
+            GatewayMessage.RotateResult(RotationReport(9, "1.1.1.1", "3.3.3.3", 1, 0.0)),
+            control.nextMessage(),
+        )
+    }
+
+    @Test
+    fun `a second rotate is refused while one runs, and a blocker refuses outright`() {
+        tunnel(rotator = IpRotator({ null }, { "1.1.1.1" }, { awaitCancellation() }))
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"rotate","id":1}""")
+        assertEquals(GatewayMessage.RotateStarted(1), control.nextMessage())
+        control.send("""{"type":"rotate","id":2}""")
+        assertEquals(GatewayMessage.RotateRefused(2, RotationGate.BUSY), control.nextMessage())
+    }
+
+    @Test
+    fun `a blocked rotator is refused with its reason`() {
+        tunnel(rotator = IpRotator({ "Shizuku is not running" }, { "1.1.1.1" }, { true }))
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"rotate","id":3}""")
+        assertEquals(GatewayMessage.RotateRefused(3, "Shizuku is not running"), control.nextMessage())
+    }
+
+    @Test
+    fun `answers pings, ignores unknown types, pings when quiet, and drops a silent link`() {
+        tunnel(
+            timing = GatewayTunnel.Timing(
+                pingIntervalMs = 200L,
+                deadAfterMs = 1_000L,
+                backoffMs = listOf(50L),
+                dataRetryMs = 50L,
+            ),
+        )
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"something_new","x":1}""")
+        control.send("not json")
+        control.send("""{"type":"ping"}""")
+        assertEquals(GatewayMessage.Pong, control.nextMessageSkipping(GatewayMessage.Ping))
+
+        // Quiet from here on: the phone pings, then gives up and reconnects.
+        assertEquals(GatewayMessage.Ping, control.nextMessage())
+        assertTrue("dead link closed", control.readsEof(5_000))
+        assertNotNull(gateway.nextControl())
+    }
+
+    @Test
+    fun `an ERR reply shows as Refused and is retried`() {
+        gateway.controlReply = "ERR bad token"
+        tunnel()
+        waitFor("refused") { statuses.contains(GatewayStatus.Refused("bad token")) }
+        waitFor("retried") { gateway.controlAttempts.get() >= 2 }
+        assertTrue(statuses.none { it is GatewayStatus.Connected })
+    }
+
+    @Test
+    fun `waits for Wi-Fi before dialling`() {
+        link.network.value = null
+        tunnel()
+        waitFor("waiting") { statuses.lastOrNull() == GatewayStatus.WaitingForWifi }
+        Thread.sleep(200)
+        assertEquals(0, gateway.controlAttempts.get())
+        link.network.value = "wifi"
+        assertNotNull(gateway.nextControl())
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private fun waitFor(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) fail("timed out waiting for $what; statuses: $statuses")
+            Thread.sleep(10)
+        }
+    }
+
+    private class LoopbackLink : GatewayLink {
+        override val network = MutableStateFlow<Any?>("wifi")
+        override fun connect(network: Any, host: String, port: Int, timeoutMs: Int): Socket =
+            Socket().apply { connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), timeoutMs) }
+    }
+
+    /** One accepted connection on the fake gateway, after its handshake line. */
+    private class Conn(val socket: Socket, val firstLine: String) {
+        private val input = socket.getInputStream()
+        private val out = socket.getOutputStream()
+
+        fun send(line: String) {
+            out.write("$line\n".toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+
+        fun sendBytes(vararg bytes: Int) {
+            out.write(bytes.map { it.toByte() }.toByteArray())
+            out.flush()
+        }
+
+        fun nextMessage(): GatewayMessage {
+            val line = GatewayHandshake.readLine(input) ?: failNow("connection closed")
+            return GatewayCodec.decode(line) ?: failNow("undecodable: $line")
+        }
+
+        fun nextMessageSkipping(skip: GatewayMessage): GatewayMessage {
+            while (true) {
+                val m = nextMessage()
+                if (m != skip) return m
+            }
+        }
+
+        fun readExactly(n: Int): String {
+            val buf = ByteArray(n)
+            var off = 0
+            while (off < n) {
+                val r = input.read(buf, off, n - off)
+                if (r < 0) fail("EOF after $off bytes")
+                off += r
+            }
+            return String(buf, Charsets.ISO_8859_1)
+        }
+
+        /** True once the phone closes this connection (EOF or reset) within [timeoutMs]. */
+        fun readsEof(timeoutMs: Int = 3_000): Boolean {
+            socket.soTimeout = timeoutMs
+            return try {
+                @Suppress("ControlFlowWithEmptyBody")
+                while (input.read() >= 0) { }
+                true
+            } catch (e: SocketTimeoutException) {
+                false
+            } catch (e: IOException) {
+                true
+            }
+        }
+    }
+
+    private class FakeGateway : Closeable {
+        private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        val port: Int get() = server.localPort
+        @Volatile var controlReply = "OK 7 $SESSION 2"
+        val controlAttempts = AtomicInteger(0)
+        private val controls = LinkedBlockingQueue<Conn>()
+        private val datas = LinkedBlockingQueue<Conn>()
+        private val accepted = CopyOnWriteArrayList<Socket>()
+
+        init {
+            thread(isDaemon = true, name = "fake-gateway") {
+                while (!server.isClosed) {
+                    val s = try { server.accept() } catch (e: IOException) { break }
+                    accepted += s
+                    thread(isDaemon = true) { classify(s) }
+                }
+            }
+        }
+
+        private fun classify(s: Socket) {
+            try {
+                s.soTimeout = 5_000
+                val line = GatewayHandshake.readLine(s.getInputStream()) ?: return
+                val conn = Conn(s, line)
+                when {
+                    line.startsWith("DPX1 CONTROL ") -> {
+                        controlAttempts.incrementAndGet()
+                        val reply = controlReply
+                        conn.send(reply)
+                        if (reply.startsWith("ERR")) s.close() else controls.put(conn)
+                    }
+                    line.startsWith("DPX1 DATA ") -> {
+                        conn.send("OK")
+                        datas.put(conn)
+                    }
+                    else -> s.close()
+                }
+            } catch (e: IOException) {
+                runCatching { s.close() }
+            }
+        }
+
+        fun nextControl(): Conn = controls.poll(5, TimeUnit.SECONDS) ?: failNow("no control connection")
+        fun nextData(): Conn = datas.poll(5, TimeUnit.SECONDS) ?: failNow("no data connection")
+
+        override fun close() {
+            runCatching { server.close() }
+            accepted.forEach { runCatching { it.close() } }
+        }
+    }
+
+    companion object {
+        private fun failNow(message: String): Nothing = throw AssertionError(message)
+
+        private const val TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde"
+        private const val SESSION = "0123456789abcdef0123456789abcdef"
+    }
+}
