@@ -177,6 +177,75 @@ class GatewayProtocolTest {
         )
     }
 
+    // ---------------------------------------------------------- enrollment
+
+    @Test
+    fun `enroll line is key, token, name`() {
+        assertEquals(
+            "DPX1 ENROLL the-key tok pixel-4-3f9c21\n",
+            GatewayHandshake.enrollLine("the-key", "tok", "pixel-4-3f9c21"),
+        )
+    }
+
+    @Test
+    fun `enroll replies`() {
+        assertEquals(GatewayHandshake.EnrollReply.Ok("12"), GatewayHandshake.parseEnrollReply("OK 12"))
+        assertEquals(GatewayHandshake.EnrollReply.Err("name taken"), GatewayHandshake.parseEnrollReply("ERR name taken"))
+        assertEquals(GatewayHandshake.EnrollReply.Err("revoked"), GatewayHandshake.parseEnrollReply("ERR revoked"))
+        assertTrue(GatewayHandshake.parseEnrollReply("OK") is GatewayHandshake.EnrollReply.Err)
+        assertTrue(GatewayHandshake.parseEnrollReply("OK 1 2") is GatewayHandshake.EnrollReply.Err)
+        assertTrue(GatewayHandshake.parseEnrollReply("HTTP/1.1 400") is GatewayHandshake.EnrollReply.Err)
+    }
+
+    @Test
+    fun `the enroll key never shows in toString`() {
+        val e = GatewayEnrollment("super-secret-key", "pixel-4-3f9c21", object : PhoneIdStore {
+            override var phoneId: String? = null
+        })
+        assertTrue(!e.toString().contains("super-secret-key"))
+        assertTrue(e.toString().contains("pixel-4-3f9c21"))
+    }
+
+    @Test
+    fun `device names are derived from model and android id`() {
+        assertEquals("pixel-4-3f9c21", GatewayIdentity.deviceName("Pixel 4", "ab12cd3f9c21"))
+        assertEquals("sm-g991b-3f9c21", GatewayIdentity.deviceName("SM-G991B", "0000000000-3F9C21"))
+        assertEquals("galaxy-s21-5g-3f9c21", GatewayIdentity.deviceName("  Galaxy  S21 (5G)! ", "3f9c21"))
+        // Short or missing ids and odd models still give a valid name.
+        assertEquals("phone-000000", GatewayIdentity.deviceName("", null))
+        assertEquals("phone-0abc12", GatewayIdentity.deviceName("###", "abc12"))
+    }
+
+    @Test
+    fun `long models are cut to 40 characters and keep the id suffix`() {
+        val name = GatewayIdentity.deviceName("A".repeat(80) + " Pro", "0123456789abcdef")
+        assertEquals(40, name.length)
+        assertTrue(name.endsWith("-abcdef"))
+        assertTrue(Regex("[a-z0-9-]{1,40}").matches(name))
+        // A cut that lands on a dash drops the dash.
+        val cut = GatewayIdentity.deviceName("a".repeat(32) + "-b", "000000")
+        assertEquals("a".repeat(32) + "-000000", cut)
+    }
+
+    @Test
+    fun `tokens are 43 chars of base64url and differ`() {
+        val a = GatewayIdentity.newToken()
+        val b = GatewayIdentity.newToken()
+        assertEquals(43, a.length)
+        assertTrue(Regex("[A-Za-z0-9_-]{43}").matches(a))
+        assertTrue(a != b)
+    }
+
+    @Test
+    fun `enrollment mode follows the key and the switch`() {
+        assertEquals(GatewayIdentity.Mode.NO_KEY, GatewayIdentity.mode("", null, "", ""))
+        assertEquals(GatewayIdentity.Mode.NO_KEY, GatewayIdentity.mode("", false, "self", "self"))
+        assertEquals(GatewayIdentity.Mode.SELF, GatewayIdentity.mode("k", null, "", ""))
+        assertEquals(GatewayIdentity.Mode.SELF, GatewayIdentity.mode("k", false, "self", "self"))
+        assertEquals(GatewayIdentity.Mode.MANUAL, GatewayIdentity.mode("k", true, "typed", "self"))
+        assertEquals(GatewayIdentity.Mode.ADOPT_TYPED, GatewayIdentity.mode("k", null, "typed", ""))
+    }
+
     // ------------------------------------------------------------- backoff
 
     @Test

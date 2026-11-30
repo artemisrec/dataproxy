@@ -18,6 +18,15 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // The gateway's shared enroll key, never kept in the source tree:
+        // -PdataproxyEnrollKey=... or the DATAPROXY_ENROLL_KEY env var. Empty
+        // when neither is set, which turns self-enrollment off in the app.
+        val enrollKey = providers.gradleProperty("dataproxyEnrollKey").orNull
+            ?: System.getenv("DATAPROXY_ENROLL_KEY")
+            ?: ""
+        val enrollKeyLiteral = enrollKey.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "GATEWAY_ENROLL_KEY", "\"$enrollKeyLiteral\"")
     }
 
     // Release signing reads from app/keystore/dataproxy-release.jks if present.
@@ -65,6 +74,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

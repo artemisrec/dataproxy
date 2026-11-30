@@ -20,6 +20,38 @@ the gateway in artemisrec/odi. Both sides implement exactly this document.
 - All lines are ASCII, terminated by `\n`. Control messages are one JSON
   object per line.
 
+## Enrollment (first launch)
+
+1. On first launch the phone generates its own token: 32 random bytes from
+   SecureRandom, base64url without padding, 43 chars. It stores it as
+   `gateway_token` in dataproxy_prefs. It never changes unless the app's data
+   is reset.
+2. The phone opens a tunnel connection (same transport and Wi-Fi-only rule as
+   CONTROL) and sends `DPX1 ENROLL <enroll_key> <token> <name>\n`.
+   - `<enroll_key>` is one shared secret compiled into the APK as
+     BuildConfig.GATEWAY_ENROLL_KEY. It comes from the gradle property
+     `dataproxyEnrollKey` or the env var `DATAPROXY_ENROLL_KEY`, and is empty
+     string when neither is set. Never put it in the source tree.
+   - `<name>` matches `[a-z0-9-]{1,40}`: Build.MODEL lowercased with
+     non-[a-z0-9] runs turned into '-', plus '-' and the last 6 hex chars of
+     ANDROID_ID, trimmed to 40 chars (e.g. `pixel-4-3f9c21`).
+3. The gateway answers `OK <phone_id>\n` and closes, or `ERR <reason>\n` and
+   closes. Reasons: bad enroll key, bad name, name taken, revoked, enrollment
+   disabled, enrollment limit.
+4. ENROLL is idempotent for the same token. The phone sends ENROLL only while
+   it has no remembered `gateway_phone_id`, and stores the id on OK.
+5. Then the phone uses the normal `DPX1 CONTROL <token>`. If CONTROL answers
+   `ERR bad token` and the token was self-generated, the phone clears
+   `gateway_phone_id` and enrolls again with the same token. `ERR revoked` on
+   CONTROL or ENROLL means the operator revoked this phone: show it and keep
+   retrying at 60 s.
+6. After any ERR on ENROLL the phone retries every 60 s, not on the normal
+   1/2/4/5 s backoff.
+7. With an empty compiled key the phone never sends ENROLL. The manual path
+   stays: a token the user typed (`gateway_token_manual=true`) skips ENROLL.
+   When a key is compiled in and the user has never set the switch,
+   gateway_enabled defaults to true.
+
 ## Control connection (one per phone)
 
 1. Phone sends `DPX1 CONTROL <token>\n`. `<token>` is the per-phone secret

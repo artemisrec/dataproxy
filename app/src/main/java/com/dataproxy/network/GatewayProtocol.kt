@@ -56,6 +56,27 @@ object GatewayHandshake {
     fun controlLine(token: String) = "$VERSION CONTROL $token\n"
     fun dataLine(sessionId: String) = "$VERSION DATA $sessionId\n"
 
+    /**
+     * `DPX1 ENROLL <enroll_key> <token> <name>\n`. Carries the shared enroll
+     * key, so callers must never log the result; use [GatewayEnrollment]'s
+     * redacted toString for anything printable.
+     */
+    fun enrollLine(enrollKey: String, token: String, name: String) =
+        "$VERSION ENROLL $enrollKey $token $name\n"
+
+    sealed interface EnrollReply {
+        data class Ok(val phoneId: String) : EnrollReply
+        data class Err(val reason: String) : EnrollReply
+    }
+
+    /** `OK <phone_id>` or `ERR <reason>`; anything else is an Err. */
+    fun parseEnrollReply(line: String): EnrollReply {
+        if (line.startsWith("ERR")) return EnrollReply.Err(errReason(line))
+        val parts = line.trim().split(' ').filter { it.isNotEmpty() }
+        if (parts.size != 2 || parts[0] != "OK") return EnrollReply.Err("malformed reply: ${line.take(80)}")
+        return EnrollReply.Ok(parts[1])
+    }
+
     sealed interface ControlReply {
         data class Ok(val phoneId: String, val sessionId: String, val poolSize: Int) : ControlReply
         data class Err(val reason: String) : ControlReply
@@ -233,6 +254,69 @@ class Backoff(private val stepsMs: List<Long> = DEFAULT_STEPS_MS) {
 
     companion object {
         val DEFAULT_STEPS_MS = listOf(1_000L, 2_000L, 4_000L, 5_000L)
+    }
+}
+
+/** Where the phone remembers the id the gateway gave it at enrollment. */
+interface PhoneIdStore {
+    var phoneId: String?
+}
+
+/**
+ * Self-enrollment settings for [GatewayTunnel], present only when an enroll
+ * key is compiled in and the token is the self-generated one. The key is a
+ * shared secret, so [toString] never shows it.
+ */
+class GatewayEnrollment(val key: String, val name: String, val store: PhoneIdStore) {
+    override fun toString() = "GatewayEnrollment(name=$name, key=<redacted>)"
+}
+
+/** The phone's own identity for enrollment: its token and its name. */
+object GatewayIdentity {
+    const val TOKEN_BYTES = 32
+    const val NAME_MAX = 40
+    private const val SUFFIX_LEN = 6
+    private val NAME_PATTERN = Regex("[a-z0-9-]{1,40}")
+
+    enum class Mode {
+        /** No enroll key compiled in: the manual path only, ENROLL is never sent. */
+        NO_KEY,
+        /** The user typed the token (`gateway_token_manual`): ENROLL is skipped. */
+        MANUAL,
+        /** A token typed before enrollment existed, the switch never set: treated as MANUAL and remembered so. */
+        ADOPT_TYPED,
+        /** The phone's own token: ENROLL while no phone id is remembered. */
+        SELF,
+    }
+
+    /** [manualPref] is null while `gateway_token_manual` was never set. */
+    fun mode(key: String, manualPref: Boolean?, token: String, selfToken: String): Mode = when {
+        key.isEmpty() -> Mode.NO_KEY
+        manualPref == true -> Mode.MANUAL
+        manualPref == null && token.trim().isNotEmpty() && token.trim() != selfToken -> Mode.ADOPT_TYPED
+        else -> Mode.SELF
+    }
+
+    /** 32 random bytes, base64url without padding: 43 characters. */
+    fun newToken(random: java.security.SecureRandom = java.security.SecureRandom()): String {
+        val bytes = ByteArray(TOKEN_BYTES).also(random::nextBytes)
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    /**
+     * `[a-z0-9-]{1,40}`: the lowercased model with runs of other characters
+     * turned into '-', then '-' and the last 6 hex chars of ANDROID_ID, cut
+     * to 40 characters (the model part gives way, the suffix stays), e.g.
+     * `pixel-4-3f9c21`.
+     */
+    fun deviceName(model: String?, androidId: String?): String {
+        val suffix = (androidId ?: "").lowercase().filter { it in '0'..'9' || it in 'a'..'f' }
+            .takeLast(SUFFIX_LEN).padStart(SUFFIX_LEN, '0')
+        val base = (model ?: "").lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            .take(NAME_MAX - 1 - SUFFIX_LEN).trimEnd('-')
+            .ifEmpty { "phone" }
+        return "$base-$suffix".also { check(NAME_PATTERN.matches(it)) }
     }
 }
 

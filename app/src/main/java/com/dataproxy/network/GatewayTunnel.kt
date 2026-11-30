@@ -35,6 +35,12 @@ sealed interface GatewayStatus {
     data class Connected(val phoneId: String, val idle: Int) : GatewayStatus
     /** The gateway answered `ERR <reason>` to the control handshake. */
     data class Refused(val reason: String) : GatewayStatus
+    /** First-run self-enrollment is in flight. */
+    data object Enrolling : GatewayStatus
+    /** The gateway answered `ERR <reason>` to ENROLL; the next try is in [retryMs]. */
+    data class EnrollRefused(val reason: String, val retryMs: Long) : GatewayStatus
+    /** `ERR revoked` on ENROLL or CONTROL: the operator revoked this phone. */
+    data class Revoked(val retryMs: Long) : GatewayStatus
     data class Reconnecting(val error: String) : GatewayStatus
 }
 
@@ -82,6 +88,12 @@ class GatewayTunnel(
     private val timing: Timing = Timing(),
     private val sslSocketFactory: () -> SSLSocketFactory = { SSLSocketFactory.getDefault() as SSLSocketFactory },
     private val log: (String) -> Unit = { Log.i(TAG, it) },
+    /**
+     * Null: never send ENROLL (no key compiled in, or a token the user typed).
+     * Otherwise the token is self-generated and ENROLL is sent whenever
+     * [GatewayEnrollment.store] holds no phone id.
+     */
+    private val enrollment: GatewayEnrollment? = null,
 ) {
     data class Timing(
         val pingIntervalMs: Long = 20_000L,
@@ -92,6 +104,8 @@ class GatewayTunnel(
         val dataRetryMs: Long = 1_000L,
         val connectTimeoutMs: Int = 10_000,
         val handshakeTimeoutMs: Int = 10_000,
+        /** Wait after any ENROLL refusal, and after `ERR revoked` on CONTROL, instead of the backoff. */
+        val enrollRetryMs: Long = 60_000L,
     )
 
     private val scope = CoroutineScope(
@@ -125,7 +139,8 @@ class GatewayTunnel(
 
     // -------------------------------------------------------------- control
 
-    private data class SessionEnd(val status: GatewayStatus, val gotThrough: Boolean)
+    /** [waitMs] replaces the backoff step when set (the 60 s enrollment retry). */
+    private data class SessionEnd(val status: GatewayStatus, val gotThrough: Boolean, val waitMs: Long? = null)
 
     private suspend fun runLoop() {
         val backoff = Backoff(timing.backoffMs)
@@ -145,7 +160,8 @@ class GatewayTunnel(
             if (end.gotThrough) backoff.reset()
             publish(end.status)
             retrying = true
-            val wait = backoff.next()
+            val step = backoff.next()
+            val wait = end.waitMs ?: step
             log("control link down (${end.status}), retrying in $wait ms")
             // Cut the wait short when the network changes, e.g. Wi-Fi coming
             // back after an airplane-mode rotation.
@@ -153,33 +169,82 @@ class GatewayTunnel(
         }
     }
 
-    private suspend fun runSession(net: Any): SessionEnd {
-        val sock = try {
-            dial(net)
-        } catch (e: Exception) {
-            return SessionEnd(GatewayStatus.Reconnecting(describe(e)), gotThrough = false)
-        }
+    /** Dial and send one handshake line; the open socket and the gateway's one-line answer. */
+    private fun exchange(net: Any, line: String): Pair<Socket, String> {
+        val sock = dial(net)
         dialing = sock
-        val reply = try {
+        try {
             if (stopped) throw IOException("stopped")
             sock.soTimeout = timing.handshakeTimeoutMs
             sock.getOutputStream().apply {
-                write(GatewayHandshake.controlLine(token).toByteArray(Charsets.US_ASCII))
+                write(line.toByteArray(Charsets.US_ASCII))
                 flush()
             }
-            GatewayHandshake.readLine(sock.getInputStream())
+            val reply = GatewayHandshake.readLine(sock.getInputStream())
                 ?: throw IOException("gateway closed the connection")
-        } catch (e: IOException) {
+            return sock to reply
+        } catch (e: Throwable) {
             closeQuietly(sock)
-            return SessionEnd(GatewayStatus.Reconnecting(describe(e)), gotThrough = false)
+            throw e
         } finally {
             dialing = null
+        }
+    }
+
+    /**
+     * ENROLL on a connection of its own (the gateway closes it after the
+     * answer). Null when enrolled, so CONTROL follows at once; otherwise the
+     * end of this attempt. The line carries the enroll key and is never logged.
+     */
+    private fun enroll(net: Any, enr: GatewayEnrollment): SessionEnd? {
+        publish(GatewayStatus.Enrolling)
+        val reply = try {
+            val (sock, reply) = exchange(net, GatewayHandshake.enrollLine(enr.key, token, enr.name))
+            closeQuietly(sock)
+            reply
+        } catch (e: Exception) {
+            return SessionEnd(GatewayStatus.Reconnecting(describe(e)), gotThrough = false)
+        }
+        return when (val r = GatewayHandshake.parseEnrollReply(reply)) {
+            is GatewayHandshake.EnrollReply.Ok -> {
+                enr.store.phoneId = r.phoneId
+                log("enrolled as phone ${r.phoneId} (${enr.name})")
+                null
+            }
+            is GatewayHandshake.EnrollReply.Err -> {
+                log("enrollment refused: ${r.reason}")
+                val status = if (r.reason == REVOKED) GatewayStatus.Revoked(timing.enrollRetryMs)
+                else GatewayStatus.EnrollRefused(r.reason, timing.enrollRetryMs)
+                SessionEnd(status, gotThrough = false, waitMs = timing.enrollRetryMs)
+            }
+        }
+    }
+
+    private suspend fun runSession(net: Any): SessionEnd {
+        val enr = enrollment
+        if (enr != null && enr.store.phoneId == null) {
+            enroll(net, enr)?.let { return it }
+        }
+        val (sock, reply) = try {
+            exchange(net, GatewayHandshake.controlLine(token))
+        } catch (e: Exception) {
+            return SessionEnd(GatewayStatus.Reconnecting(describe(e)), gotThrough = false)
         }
         return when (val r = GatewayHandshake.parseControlReply(reply)) {
             is GatewayHandshake.ControlReply.Err -> {
                 closeQuietly(sock)
                 log("gateway refused: ${r.reason}")
-                SessionEnd(GatewayStatus.Refused(r.reason), gotThrough = false)
+                when {
+                    r.reason == REVOKED ->
+                        SessionEnd(GatewayStatus.Revoked(timing.enrollRetryMs), gotThrough = false, waitMs = timing.enrollRetryMs)
+                    // A self-generated token the gateway no longer knows
+                    // (its phone was deleted): enroll again with the same one.
+                    r.reason == BAD_TOKEN && enr != null -> {
+                        enr.store.phoneId = null
+                        SessionEnd(GatewayStatus.Refused(r.reason), gotThrough = false)
+                    }
+                    else -> SessionEnd(GatewayStatus.Refused(r.reason), gotThrough = false)
+                }
             }
             is GatewayHandshake.ControlReply.Ok -> {
                 val reason = runControl(Session(sock, r.phoneId, r.sessionId, net), r.poolSize)
@@ -448,6 +513,8 @@ class GatewayTunnel(
 
     companion object {
         private const val TAG = "GatewayTunnel"
+        private const val REVOKED = "revoked"
+        private const val BAD_TOKEN = "bad token"
         private const val KEEPALIVE = 0x00
         private const val CLAIM = 0x01
 

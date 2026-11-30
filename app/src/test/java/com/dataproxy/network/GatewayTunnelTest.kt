@@ -37,6 +37,11 @@ class GatewayTunnelTest {
     private val link = LoopbackLink()
     private val statuses = CopyOnWriteArrayList<GatewayStatus>()
     private val tunnels = mutableListOf<GatewayTunnel>()
+    private val logs = CopyOnWriteArrayList<String>()
+
+    private class MemStore(override var phoneId: String?) : PhoneIdStore
+
+    private fun enrolling(store: PhoneIdStore) = GatewayEnrollment(ENROLL_KEY, NAME, store)
 
     @After
     fun tearDown() {
@@ -70,7 +75,9 @@ class GatewayTunnelTest {
             dataRetryMs = 50L,
             connectTimeoutMs = 2_000,
             handshakeTimeoutMs = 2_000,
+            enrollRetryMs = ENROLL_RETRY_MS,
         ),
+        enrollment: GatewayEnrollment? = null,
     ): GatewayTunnel = GatewayTunnel(
         endpoint = GatewayEndpoint(tls = false, host = "127.0.0.1", port = gateway.port),
         token = TOKEN,
@@ -82,7 +89,8 @@ class GatewayTunnelTest {
         onStatus = { statuses.add(it) },
         lastRotation = lastRotation,
         timing = timing,
-        log = { println("tunnel: $it") },
+        log = { logs.add(it); println("tunnel: $it") },
+        enrollment = enrollment,
     ).also { tunnels += it; it.start() }
 
     // -------------------------------------------------------------- tests
@@ -245,6 +253,106 @@ class GatewayTunnelTest {
         assertNotNull(gateway.nextControl())
     }
 
+    // --------------------------------------------------------- enrollment
+
+    @Test
+    fun `first run enrolls, then connects with CONTROL`() {
+        val store = MemStore(null)
+        tunnel(enrollment = enrolling(store))
+        val control = gateway.nextControl()
+        assertEquals(listOf("ENROLL", "CONTROL"), gateway.handshakes.take(2))
+        assertEquals("DPX1 ENROLL $ENROLL_KEY $TOKEN $NAME", gateway.enrollLines.single())
+        assertEquals("DPX1 CONTROL $TOKEN", control.firstLine)
+        assertEquals("7", store.phoneId)
+        assertTrue(control.nextMessage() is GatewayMessage.Hello)
+        waitFor("connected") { statuses.lastOrNull() is GatewayStatus.Connected }
+        assertTrue(statuses.contains(GatewayStatus.Enrolling))
+        // The shared key never reaches the logs or the status values.
+        assertTrue(logs.none { it.contains(ENROLL_KEY) })
+        assertTrue(statuses.none { it.toString().contains(ENROLL_KEY) })
+    }
+
+    @Test
+    fun `no ENROLL once a phone id is remembered`() {
+        val store = MemStore("7")
+        tunnel(enrollment = enrolling(store))
+        gateway.nextControl()
+        assertEquals(0, gateway.enrollAttempts.get())
+        assertEquals(listOf("CONTROL"), gateway.handshakes.take(1))
+        assertTrue(statuses.none { it == GatewayStatus.Enrolling })
+    }
+
+    @Test
+    fun `a bad token on CONTROL clears the id and enrolls again with the same token`() {
+        val store = MemStore("9")
+        gateway.controlReply = "ERR bad token"
+        tunnel(enrollment = enrolling(store))
+        waitFor("re-enrolled") { gateway.enrollAttempts.get() >= 1 }
+        assertEquals("DPX1 ENROLL $ENROLL_KEY $TOKEN $NAME", gateway.enrollLines.first())
+        assertEquals("CONTROL", gateway.handshakes.first())
+        assertEquals("ENROLL", gateway.handshakes[1])
+        // Once the gateway knows the token again, CONTROL goes through.
+        gateway.controlReply = "OK 7 $SESSION 2"
+        gateway.nextControl()
+        assertEquals("7", store.phoneId)
+    }
+
+    @Test
+    fun `a bad token with a typed token is not re-enrolled`() {
+        gateway.controlReply = "ERR bad token"
+        tunnel()
+        waitFor("retried") { gateway.controlAttempts.get() >= 2 }
+        assertEquals(0, gateway.enrollAttempts.get())
+        assertTrue(statuses.contains(GatewayStatus.Refused("bad token")))
+    }
+
+    @Test
+    fun `revoked on CONTROL is shown and retried at the long interval`() {
+        val store = MemStore("7")
+        gateway.controlReply = "ERR revoked"
+        tunnel(enrollment = enrolling(store))
+        waitFor("revoked") { statuses.contains(GatewayStatus.Revoked(ENROLL_RETRY_MS)) }
+        waitFor("retried") { gateway.controlAttempts.get() >= 2 }
+        val gap = gateway.controlTimesNs[1] - gateway.controlTimesNs[0]
+        assertTrue("gap ${gap / 1_000_000} ms", gap >= (ENROLL_RETRY_MS - 50) * 1_000_000)
+        assertEquals("7", store.phoneId)
+        assertEquals(0, gateway.enrollAttempts.get())
+    }
+
+    @Test
+    fun `an ENROLL refusal is shown and retried at the long interval, not the backoff`() {
+        val store = MemStore(null)
+        gateway.enrollReply = "ERR bad enroll key"
+        tunnel(enrollment = enrolling(store))
+        waitFor("refused") {
+            statuses.contains(GatewayStatus.EnrollRefused("bad enroll key", ENROLL_RETRY_MS))
+        }
+        waitFor("retried") { gateway.enrollAttempts.get() >= 2 }
+        val gap = gateway.enrollTimesNs[1] - gateway.enrollTimesNs[0]
+        assertTrue("gap ${gap / 1_000_000} ms", gap >= (ENROLL_RETRY_MS - 50) * 1_000_000)
+        assertEquals(0, gateway.controlAttempts.get())
+        assertEquals(null, store.phoneId)
+        assertTrue(logs.none { it.contains(ENROLL_KEY) })
+    }
+
+    @Test
+    fun `revoked on ENROLL shows as revoked`() {
+        gateway.enrollReply = "ERR revoked"
+        tunnel(enrollment = enrolling(MemStore(null)))
+        waitFor("revoked") { statuses.contains(GatewayStatus.Revoked(ENROLL_RETRY_MS)) }
+        assertEquals(0, gateway.controlAttempts.get())
+    }
+
+    @Test
+    fun `without an enrollment, which covers an empty key and a typed token, ENROLL is never sent`() {
+        tunnel()
+        gateway.nextControl()
+        Thread.sleep(100)
+        assertEquals(0, gateway.enrollAttempts.get())
+        assertTrue(gateway.handshakes.none { it == "ENROLL" })
+        assertTrue(statuses.none { it == GatewayStatus.Enrolling })
+    }
+
     // ------------------------------------------------------------ helpers
 
     private fun waitFor(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
@@ -318,7 +426,14 @@ class GatewayTunnelTest {
         private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
         val port: Int get() = server.localPort
         @Volatile var controlReply = "OK 7 $SESSION 2"
+        @Volatile var enrollReply = "OK 7"
         val controlAttempts = AtomicInteger(0)
+        val enrollAttempts = AtomicInteger(0)
+        /** The verb of every handshake line received, in order: ENROLL, CONTROL, DATA. */
+        val handshakes = CopyOnWriteArrayList<String>()
+        val enrollLines = CopyOnWriteArrayList<String>()
+        val controlTimesNs = CopyOnWriteArrayList<Long>()
+        val enrollTimesNs = CopyOnWriteArrayList<Long>()
         private val controls = LinkedBlockingQueue<Conn>()
         private val datas = LinkedBlockingQueue<Conn>()
         private val accepted = CopyOnWriteArrayList<Socket>()
@@ -338,8 +453,17 @@ class GatewayTunnelTest {
                 s.soTimeout = 5_000
                 val line = GatewayHandshake.readLine(s.getInputStream()) ?: return
                 val conn = Conn(s, line)
+                handshakes += line.split(' ').getOrElse(1) { "" }
                 when {
+                    line.startsWith("DPX1 ENROLL ") -> {
+                        enrollLines += line
+                        enrollTimesNs += System.nanoTime()
+                        enrollAttempts.incrementAndGet()
+                        conn.send(enrollReply)
+                        s.close()
+                    }
                     line.startsWith("DPX1 CONTROL ") -> {
+                        controlTimesNs += System.nanoTime()
                         controlAttempts.incrementAndGet()
                         val reply = controlReply
                         conn.send(reply)
@@ -369,6 +493,9 @@ class GatewayTunnelTest {
         private fun failNow(message: String): Nothing = throw AssertionError(message)
 
         private const val TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde"
-        private const val SESSION = "0123456789abcdef0123456789abcdef"
+        private const val ENROLL_KEY = "enroll-key-not-real-9f2c"
+        private const val NAME = "pixel-4-3f9c21"
+        private const val ENROLL_RETRY_MS = 400L
+        private const val SESSION ="0123456789abcdef0123456789abcdef"
     }
 }

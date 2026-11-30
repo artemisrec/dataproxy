@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.dataproxy.network.CellularNetworkProvider
 import com.dataproxy.network.CellularTechMonitor
 import com.dataproxy.network.GatewayEndpoint
+import com.dataproxy.network.GatewayPrefs
 import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.NetworkInterfaceLister
 import com.dataproxy.proxy.ConnectionRegistry
@@ -89,8 +90,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val preferIpv6: StateFlow<Boolean> = _preferIpv6.asStateFlow()
 
+    /** True when an enroll key is compiled in: the card offers self-enrollment. */
+    val gatewayEnrollAvailable: Boolean = GatewayPrefs.enrollAvailable
+
+    /** The name this phone enrolls under, e.g. pixel-4-3f9c21. */
+    val gatewayName: String = GatewayPrefs.deviceName(app)
+
+    private val _gatewayManual = MutableStateFlow(
+        // Also adopts a token typed before enrollment existed, and makes the
+        // phone's own token on first launch.
+        if (!gatewayEnrollAvailable) false
+        else if (GatewayPrefs.selfEnrollActive(prefs)) {
+            GatewayPrefs.ensureSelfToken(prefs)
+            false
+        } else true
+    )
+    /** The user types the token instead of self-enrolling. */
+    val gatewayManual: StateFlow<Boolean> = _gatewayManual.asStateFlow()
+
     private val _gatewayEnabled = MutableStateFlow(
-        prefs.getBoolean(ProxyService.PREF_GATEWAY_ENABLED, false)
+        GatewayPrefs.enabled(prefs)
     )
     val gatewayEnabled: StateFlow<Boolean> = _gatewayEnabled.asStateFlow()
 
@@ -213,6 +232,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setGatewayUrl(value: String) {
         _gatewayUrl.value = value
         prefs.edit().putString(ProxyService.PREF_GATEWAY_URL, value).apply()
+    }
+
+    /** Switch between self-enrollment and a token the user types. */
+    fun setGatewayManual(manual: Boolean) {
+        _gatewayToken.value = GatewayPrefs.setManual(prefs, manual)
+        _gatewayManual.value = manual
     }
 
     fun setGatewayToken(value: String) {

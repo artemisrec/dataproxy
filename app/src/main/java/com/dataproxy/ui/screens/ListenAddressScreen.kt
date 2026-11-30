@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,6 +91,7 @@ fun ListenAddressScreen(
     val gatewayUrl by viewModel.gatewayUrl.collectAsStateWithLifecycle()
     val gatewayToken by viewModel.gatewayToken.collectAsStateWithLifecycle()
     val gatewayStatus by viewModel.gatewayStatus.collectAsStateWithLifecycle()
+    val gatewayManual by viewModel.gatewayManual.collectAsStateWithLifecycle()
 
     val canEdit = when (serviceState) {
         is ProxyService.State.Stopped, is ProxyService.State.Error -> true
@@ -164,6 +166,10 @@ fun ListenAddressScreen(
                 onToggle = viewModel::setGatewayEnabled,
                 onUrlChange = viewModel::setGatewayUrl,
                 onTokenChange = viewModel::setGatewayToken,
+                enrollAvailable = viewModel.gatewayEnrollAvailable,
+                manual = gatewayManual,
+                enrollName = viewModel.gatewayName,
+                onManualChange = viewModel::setGatewayManual,
             )
         }
     }
@@ -184,10 +190,17 @@ private fun GatewayCard(
     onToggle: (Boolean) -> Unit,
     onUrlChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
+    /** An enroll key is compiled in: the token field gives way to self-enrollment. */
+    enrollAvailable: Boolean = false,
+    /** The user chose to type a token instead of self-enrolling. */
+    manual: Boolean = false,
+    enrollName: String = "",
+    onManualChange: (Boolean) -> Unit = {},
 ) {
     var tokenVisible by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    val (statusText, statusColor) = gatewayStatusLine(status, enabled)
+    val selfEnrolled = enrollAvailable && !manual
+    val (statusText, statusColor) = gatewayStatusLine(status, enabled, selfEnrolled)
 
     Column(
         modifier = Modifier
@@ -251,7 +264,21 @@ private fun GatewayCard(
             colors = gatewayFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        if (selfEnrolled) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Self-enrolled as $enrollName",
+                    color = TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = { onManualChange(true) }, enabled = editable) {
+                    Text("Use a token instead", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else OutlinedTextField(
             value = token,
             onValueChange = { onTokenChange(it.trim()) },
             label = { Text("Token") },
@@ -288,18 +315,35 @@ private fun GatewayCard(
             colors = gatewayFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (enrollAvailable && manual) {
+            TextButton(onClick = { onManualChange(false) }, enabled = editable) {
+                Text("Self-enroll instead", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
 /** The status line under the Gateway title, and its dot colour. */
 @Composable
-private fun gatewayStatusLine(status: GatewayStatus, enabled: Boolean): Pair<String, Color> = when (status) {
+private fun gatewayStatusLine(
+    status: GatewayStatus,
+    enabled: Boolean,
+    selfEnrolled: Boolean,
+): Pair<String, Color> = when (status) {
+    GatewayStatus.Enrolling -> "Enrolling" to Info
+    is GatewayStatus.EnrollRefused ->
+        "Enrollment refused: ${status.reason}, retrying in ${status.retryMs / 1000} s" to Danger
+    is GatewayStatus.Revoked ->
+        "Revoked by the operator, retrying in ${status.retryMs / 1000} s" to Danger
+    is GatewayStatus.Connected -> (
+        if (selfEnrolled) "Enrolled as phone ${status.phoneId}, connected (${status.idle} idle)"
+        else "Connected (phone ${status.phoneId}, ${status.idle} idle)"
+    ) to Accent
     GatewayStatus.Off ->
         (if (enabled) "Off, starts with the proxy" else "Off") to TextMuted
     is GatewayStatus.Misconfigured -> "Not started: ${status.reason}" to Danger
     GatewayStatus.WaitingForWifi -> "Waiting for Wi-Fi" to Warning
     GatewayStatus.Connecting -> "Connecting" to Info
-    is GatewayStatus.Connected -> "Connected (phone ${status.phoneId}, ${status.idle} idle)" to Accent
     is GatewayStatus.Refused -> "Refused: ${status.reason}" to Danger
     is GatewayStatus.Reconnecting -> "Reconnecting after error: ${status.error}" to Warning
 }

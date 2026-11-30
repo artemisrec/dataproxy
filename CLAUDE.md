@@ -277,6 +277,15 @@ on one side only.
   `RotationReport` holds the result fields and error texts both report.
 - Settings (`gateway_enabled`, `gateway_url`, `gateway_token`) live on the
   Listen screen's Gateway card and are read once per proxy start.
+- **Self-enrollment** (`docs/gateway-protocol.md`, "Enrollment"): with
+  `BuildConfig.GATEWAY_ENROLL_KEY` compiled in (gradle property
+  `dataproxyEnrollKey` or env `DATAPROXY_ENROLL_KEY`; never in the source
+  tree, empty means off) the phone makes its own token (`gateway_token`,
+  mirrored in `gateway_token_self`), sends ENROLL while `gateway_phone_id`
+  is unset, then CONTROL. `GatewayPrefs` holds the pref logic. The ENROLL
+  line carries the key: never log it, `GatewayEnrollment.toString` redacts.
+  A typed token (`gateway_token_manual`) skips ENROLL. Refused ENROLL and
+  `ERR revoked` retry every 60 s (`Timing.enrollRetryMs`).
 - JVM tests: `GatewayProtocolTest`, `GatewayTunnelTest` (fake gateway on
   loopback over `tcp://`). They need the real `org.json` on the test
   classpath (`testImplementation(libs.org.json)`).

@@ -20,6 +20,8 @@ import com.dataproxy.network.AirplaneToggle
 import com.dataproxy.network.CellularNetworkProvider
 import com.dataproxy.network.CellularTechMonitor
 import com.dataproxy.network.GatewayEndpoint
+import com.dataproxy.network.GatewayEnrollment
+import com.dataproxy.network.GatewayPrefs
 import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.GatewayTunnel
 import com.dataproxy.network.IpRotator
@@ -317,9 +319,19 @@ class ProxyService : Service() {
      */
     private fun startGateway() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        if (!prefs.getBoolean(PREF_GATEWAY_ENABLED, false)) return
+        if (!GatewayPrefs.enabled(prefs)) return
         val url = prefs.getString(PREF_GATEWAY_URL, null) ?: GatewayEndpoint.DEFAULT_URL
-        val token = prefs.getString(PREF_GATEWAY_TOKEN, "")?.trim().orEmpty()
+        // With an enroll key compiled in and no typed token, the phone uses
+        // its own token and enrolls itself; never the user's field.
+        val enrollment = if (GatewayPrefs.selfEnrollActive(prefs)) {
+            GatewayEnrollment(
+                key = GatewayPrefs.enrollKey,
+                name = GatewayPrefs.deviceName(this),
+                store = GatewayPrefs.phoneIdStore(prefs),
+            )
+        } else null
+        val token = if (enrollment != null) GatewayPrefs.ensureSelfToken(prefs)
+        else prefs.getString(PREF_GATEWAY_TOKEN, "")?.trim().orEmpty()
         gatewayConfigProblem(url, token)?.let {
             _gatewayStatus.value = GatewayStatus.Misconfigured(it)
             return
@@ -351,6 +363,7 @@ class ProxyService : Service() {
             },
             onStatus = { _gatewayStatus.value = it },
             lastRotation = lastGatewayRotation,
+            enrollment = enrollment,
         )
         gateway = tunnel
         tunnel.start()
@@ -627,6 +640,12 @@ class ProxyService : Service() {
         const val PREF_GATEWAY_ENABLED = "gateway_enabled"
         const val PREF_GATEWAY_URL = "gateway_url"
         const val PREF_GATEWAY_TOKEN = "gateway_token"
+        /** True when the user typed the token themselves: ENROLL is then never sent. */
+        const val PREF_GATEWAY_TOKEN_MANUAL = "gateway_token_manual"
+        /** The self-generated token; kept when the user switches to a typed one. */
+        const val PREF_GATEWAY_TOKEN_SELF = "gateway_token_self"
+        /** The id the gateway returned at enrollment; ENROLL is sent only while this is unset. */
+        const val PREF_GATEWAY_PHONE_ID = "gateway_phone_id"
 
         /** How tunnelled connections show on the Devices screen. */
         const val GATEWAY_DEVICE_LABEL = "Gateway"
