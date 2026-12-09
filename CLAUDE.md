@@ -286,7 +286,9 @@ on one side only.
   airplane mode off if it is on (not while a rotation runs) and calls
   `WifiNetworkLink.reregister()`, which re-registers the callback and seeds
   `network` from a connected Wi-Fi network. Shizuku can die with Wi-Fi, so
-  every call is allowed to fail and is logged. `runLoop` logs "waiting for
+  every call is allowed to fail and is logged. The restore after a cancelled
+  cycle is NonCancellable, so stopping the proxy mid-rotation can wait up to
+  60 s for it. `runLoop` logs "waiting for
   Wi-Fi" and again each minute.
 - Settings (`gateway_enabled`, `gateway_url`, `gateway_token`) live on the
   Listen screen's Gateway card and are read once per proxy start.

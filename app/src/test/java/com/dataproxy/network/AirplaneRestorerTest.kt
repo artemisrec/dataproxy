@@ -92,4 +92,41 @@ class AirplaneRestorerTest {
         assertEquals(null, restorer(f).ensureOff(onlyIfOn = true))
         assertTrue(f.tryTimes.isEmpty())
     }
+
+    @Test
+    fun `an on command that throws after the setting flipped still ends as stuck`() = runTest {
+        // Shizuku died with the Wi-Fi right after airplane mode went on.
+        val f = Fake(on = true, failures = Int.MAX_VALUE)
+        val reason = restorer(f).cycle(4_000L) { throw IllegalStateException("binder died") }
+        assertEquals("Shizuku is not running; start it in the Shizuku app", reason)
+        assertEquals(7, f.tryTimes.size)
+        val r = IpRotator(
+            blocker = { null },
+            currentIp = { "1.1.1.1" },
+            reconnect = { false },
+            airplaneStuck = { reason },
+        )
+        assertTrue(r.rotate() is IpRotator.Result.AirplaneStuck)
+    }
+
+    @Test
+    fun `an on command that throws with the setting still off is rethrown without commands`() = runTest {
+        val f = Fake(on = false)
+        try {
+            restorer(f).cycle(4_000L) { throw IllegalStateException("binder died") }
+            org.junit.Assert.fail("expected the on failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("binder died", e.message)
+        }
+        assertTrue(f.tryTimes.isEmpty())
+    }
+
+    @Test
+    fun `a normal cycle turns it on, waits, and ends off`() = runTest {
+        val f = Fake(on = false)
+        val r = restorer(f)
+        assertEquals(null, r.cycle(4_000L) { on -> f.on = on })
+        assertEquals(listOf(4_000L), f.tryTimes)
+        assertEquals(false, f.on)
+    }
 }

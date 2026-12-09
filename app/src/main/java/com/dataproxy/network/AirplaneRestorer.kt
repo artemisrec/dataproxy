@@ -1,7 +1,9 @@
 package com.dataproxy.network
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.lang.reflect.InvocationTargetException
 
 /**
@@ -54,6 +56,32 @@ class AirplaneRestorer(
             if (i < backoffMs.size) delay(backoffMs[i])
         }
         return reason
+    }
+
+    /**
+     * Airplane mode on through [setAirplane], wait [offMs], then [ensureOff].
+     * Returns null when the setting reads off at the end, otherwise why it is
+     * stuck on. The restore runs even when cancelled, and also when the "on"
+     * command threw: Shizuku can die with the Wi-Fi after the setting already
+     * flipped, which is the likely way to end up stuck. A stuck phone is
+     * returned (never hidden by the "on" failure); otherwise the "on" failure
+     * or cancellation is rethrown.
+     */
+    suspend fun cycle(offMs: Long, setAirplane: suspend (Boolean) -> Unit): String? {
+        var failure: Throwable? = null
+        try {
+            setAirplane(true)
+            delay(offMs)
+        } catch (e: Throwable) {
+            failure = e
+        }
+        // Even when cancelled (proxy stopped mid-rotation): a phone left
+        // in airplane mode has neither cellular nor Wi-Fi.
+        val stuck = withContext(NonCancellable) { ensureOff(onlyIfOn = failure != null) }
+        if (failure is CancellationException) throw failure
+        if (stuck != null) return stuck
+        failure?.let { throw it }
+        return null
     }
 
     companion object {
