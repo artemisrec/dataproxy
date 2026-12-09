@@ -275,6 +275,19 @@ on one side only.
 - **`RotationGate`** is the one-rotation-at-a-time guard shared by
   `ControlServer` and the tunnel, so the two cannot rotate at once.
   `RotationReport` holds the result fields and error texts both report.
+- **A rotation always ends with airplane mode off, and a dead link is
+  revived.** `AirplaneToggle.cycle` hands the "off" step to `AirplaneRestorer`,
+  which reads `Settings.Global.AIRPLANE_MODE_ON` back and retries (about 60 s,
+  seven tries); a phone still in airplane mode ends the rotation as
+  `IpRotator.Result.AirplaneStuck`, reported as "airplane mode stuck on:
+  <reason>" so `rotate_result` is always sent. `GatewayWatchdog` (a job in
+  `ProxyService`, cancelled in `fullCleanup()`) fires when the gateway status
+  has not been `Connected` for 3 minutes, then every 3 minutes: it turns
+  airplane mode off if it is on (not while a rotation runs) and calls
+  `WifiNetworkLink.reregister()`, which re-registers the callback and seeds
+  `network` from a connected Wi-Fi network. Shizuku can die with Wi-Fi, so
+  every call is allowed to fail and is logged. `runLoop` logs "waiting for
+  Wi-Fi" and again each minute.
 - Settings (`gateway_enabled`, `gateway_url`, `gateway_token`) live on the
   Listen screen's Gateway card and are read once per proxy start.
 - **Self-enrollment** (`docs/gateway-protocol.md`, "Enrollment"): with

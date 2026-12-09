@@ -1,6 +1,8 @@
 package com.dataproxy.network
 
+import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -38,16 +40,35 @@ object AirplaneToggle {
         }
     }
 
-    /** Airplane mode on, wait [offMs], off again. Throws when a command fails. */
-    suspend fun cycle(offMs: Long = 4_000L) {
-        setAirplane(true)
+    /** The airplane-mode setting as the system reports it; readable without Shizuku. */
+    fun isOn(context: Context): Boolean =
+        Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+
+    /** Runs the "off" command once. Throws when Shizuku is gone or the command fails. */
+    suspend fun disable() {
+        blocker()?.let { throw IllegalStateException(it) }
+        setAirplane(false)
+    }
+
+    /**
+     * Airplane mode on, wait [offMs], off again through [restorer], which
+     * retries and checks the setting. Returns null when airplane mode reads
+     * off at the end, otherwise why it is stuck on. Rethrows a failure of the
+     * "on" command or a cancellation, but only after trying to switch it off.
+     */
+    suspend fun cycle(restorer: AirplaneRestorer, offMs: Long = 4_000L): String? {
+        var failure: Throwable? = null
         try {
+            setAirplane(true)
             delay(offMs)
-        } finally {
-            // Even when cancelled (proxy stopped mid-rotation): a phone left
-            // in airplane mode has neither cellular nor Wi-Fi.
-            withContext(NonCancellable) { setAirplane(false) }
+        } catch (e: Throwable) {
+            failure = e
         }
+        // Even when cancelled (proxy stopped mid-rotation): a phone left
+        // in airplane mode has neither cellular nor Wi-Fi.
+        val stuck = withContext(NonCancellable) { restorer.ensureOff(onlyIfOn = failure != null) }
+        failure?.let { throw it }
+        return stuck
     }
 
     private suspend fun setAirplane(on: Boolean) = withContext(Dispatchers.IO) {

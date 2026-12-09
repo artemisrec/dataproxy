@@ -166,6 +166,8 @@ data class RotationReport(
             )
             is IpRotator.Result.NotReady -> RotationReport(id, error = result.reason)
             IpRotator.Result.NoMobileData -> RotationReport(id, error = "mobile data did not come back")
+            is IpRotator.Result.AirplaneStuck ->
+                RotationReport(id, error = AirplaneRestorer.stuckMessage(result.reason))
         }
 
         fun fromJson(o: JSONObject): RotationReport = RotationReport(

@@ -69,6 +69,36 @@ class WifiNetworkLink(context: Context) : GatewayLink {
     }
 
     /**
+     * Drops the callback and registers it again, then seeds [network] from a
+     * Wi-Fi network that is already up. Registering delivers onAvailable for
+     * existing networks too, but a missed one left [network] null forever
+     * (the tunnel waits on it with no timeout), so look directly as well.
+     * Returns what it found, for the log.
+     */
+    @Synchronized
+    fun reregister(): String {
+        stop()
+        runCatching { start() }.onFailure {
+            Log.w(TAG, "re-registering the Wi-Fi callback failed: $it")
+            return "re-register failed: ${it.message ?: it.javaClass.simpleName}"
+        }
+        val wifi = activeWifi()
+        if (wifi != null && _network.value == null) _network.value = wifi
+        return if (wifi != null) "Wi-Fi network up: $wifi" else "no Wi-Fi network up"
+    }
+
+    /** A Wi-Fi network with internet capability that is currently connected, if any. */
+    @Suppress("DEPRECATION")
+    private fun activeWifi(): Network? = runCatching {
+        cm.allNetworks.firstOrNull { n ->
+            val caps = cm.getNetworkCapabilities(n)
+            caps != null &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+    }.getOrNull()
+
+    /**
      * Resolves over Wi-Fi's own resolver (the gateway is reached over Wi-Fi by
      * design) and binds each socket to the Wi-Fi network before connecting.
      * Tries every address, like the SOCKS path does.

@@ -25,6 +25,10 @@ class RotationGate(
 
     private var running: Job? = null
 
+    /** True while a rotation runs, so nothing else touches airplane mode meanwhile. */
+    @get:Synchronized
+    val isRunning: Boolean get() = running?.isActive == true
+
     /**
      * Start a rotation on [scope] unless one is running or it is blocked.
      * [onStart] runs under the guard just before the rotation launches, so

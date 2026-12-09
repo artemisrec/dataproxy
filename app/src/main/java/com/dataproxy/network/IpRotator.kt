@@ -19,12 +19,19 @@ class IpRotator(
     private val reconnect: suspend () -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxAttempts: Int = 3,
+    /**
+     * Read after [reconnect] fails: why the cycle left airplane mode on, or
+     * null when it did not. Lets the result say so instead of blaming mobile data.
+     */
+    private val airplaneStuck: () -> String? = { null },
 ) {
     sealed interface Result {
         data class Rotated(val oldIp: String, val newIp: String, val attempts: Int, val millis: Long) : Result
         data class Unchanged(val ip: String, val attempts: Int, val millis: Long) : Result
         data class NotReady(val reason: String) : Result
         data object NoMobileData : Result
+        /** The cycle could not switch airplane mode back off; [reason] says why. */
+        data class AirplaneStuck(val reason: String) : Result
     }
 
     suspend fun rotate(): Result {
@@ -32,7 +39,7 @@ class IpRotator(
         val started = clock()
         val oldIp = currentIp() ?: return Result.NoMobileData
         repeat(maxAttempts) { i ->
-            if (!reconnect()) return Result.NoMobileData
+            if (!reconnect()) return airplaneStuck()?.let { Result.AirplaneStuck(it) } ?: Result.NoMobileData
             val newIp = currentIp() ?: return Result.NoMobileData
             if (newIp != oldIp) return Result.Rotated(oldIp, newIp, i + 1, clock() - started)
         }

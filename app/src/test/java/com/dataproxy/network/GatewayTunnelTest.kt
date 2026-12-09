@@ -2,6 +2,8 @@ package com.dataproxy.network
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +40,7 @@ class GatewayTunnelTest {
     private val statuses = CopyOnWriteArrayList<GatewayStatus>()
     private val tunnels = mutableListOf<GatewayTunnel>()
     private val logs = CopyOnWriteArrayList<String>()
+    private val statusFlow = MutableStateFlow<GatewayStatus>(GatewayStatus.Off)
 
     private class MemStore(override var phoneId: String?) : PhoneIdStore
 
@@ -86,7 +89,7 @@ class GatewayTunnelTest {
         rotation = RotationGate(rotator),
         phoneInfo = { PhoneInfo("1.1.1.1", "Hallon", "4G") },
         onClaimed = echo,
-        onStatus = { statuses.add(it) },
+        onStatus = { statuses.add(it); statusFlow.value = it },
         lastRotation = lastRotation,
         timing = timing,
         log = { logs.add(it); println("tunnel: $it") },
@@ -251,6 +254,75 @@ class GatewayTunnelTest {
         assertEquals(0, gateway.controlAttempts.get())
         link.network.value = "wifi"
         assertNotNull(gateway.nextControl())
+    }
+
+    @Test
+    fun `logs that it is waiting for Wi-Fi, and again at every interval`() {
+        link.network.value = null
+        tunnel(
+            timing = GatewayTunnel.Timing(
+                backoffMs = listOf(50L),
+                dataRetryMs = 50L,
+                waitLogMs = 100L,
+            ),
+        )
+        waitFor("first log") { logs.contains("waiting for Wi-Fi") }
+        waitFor("repeated log") { logs.count { it.startsWith("still waiting for Wi-Fi") } >= 2 }
+        assertEquals(0, gateway.controlAttempts.get())
+        // And the waiting stops when a network shows up.
+        link.network.value = "wifi"
+        assertNotNull(gateway.nextControl())
+    }
+
+    @Test
+    fun `a watchdog that re-seeds Wi-Fi gets a tunnel that never saw the network to dial`() {
+        // The missed-onAvailable case: Wi-Fi is up, the link never learned of it.
+        link.network.value = null
+        tunnel()
+        waitFor("waiting") { statuses.lastOrNull() == GatewayStatus.WaitingForWifi }
+        val resets = AtomicInteger(0)
+        val watchdogScope = CoroutineScope(Dispatchers.Default)
+        try {
+            watchdogScope.launch {
+                GatewayWatchdog(
+                    status = statusFlow,
+                    recover = {
+                        resets.incrementAndGet()
+                        link.network.value = "wifi"
+                    },
+                    downAfterMs = 400L,
+                ).run()
+            }
+            Thread.sleep(150)
+            assertEquals("not before the interval", 0, resets.get())
+            assertEquals(0, gateway.controlAttempts.get())
+
+            val control = gateway.nextControl()
+            assertTrue(control.nextMessage() is GatewayMessage.Hello)
+            assertTrue(resets.get() >= 1)
+            waitFor("connected") { statuses.lastOrNull() is GatewayStatus.Connected }
+        } finally {
+            watchdogScope.cancel()
+        }
+    }
+
+    @Test
+    fun `a rotation that leaves airplane mode on still sends rotate_result with the reason`() {
+        val rotator = IpRotator(
+            blocker = { null },
+            currentIp = { "1.1.1.1" },
+            reconnect = { false },
+            airplaneStuck = { "Shizuku is not running" },
+        )
+        tunnel(rotator = rotator)
+        val control = gateway.nextControl()
+        control.nextMessage() // hello
+        control.send("""{"type":"rotate","id":4}""")
+        assertEquals(GatewayMessage.RotateStarted(4), control.nextMessage())
+        assertEquals(
+            GatewayMessage.RotateResult(RotationReport(4, error = "airplane mode stuck on: Shizuku is not running")),
+            control.nextMessage(),
+        )
     }
 
     // --------------------------------------------------------- enrollment

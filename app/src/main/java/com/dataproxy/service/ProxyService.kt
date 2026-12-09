@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import com.dataproxy.MainActivity
 import com.dataproxy.R
 import com.dataproxy.control.ControlServer
+import com.dataproxy.network.AirplaneRestorer
 import com.dataproxy.network.AirplaneToggle
 import com.dataproxy.network.CellularNetworkProvider
 import com.dataproxy.network.CellularTechMonitor
@@ -24,6 +25,7 @@ import com.dataproxy.network.GatewayEnrollment
 import com.dataproxy.network.GatewayPrefs
 import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.GatewayTunnel
+import com.dataproxy.network.GatewayWatchdog
 import com.dataproxy.network.IpRotator
 import com.dataproxy.network.PhoneInfo
 import com.dataproxy.network.PublicIpProbe
@@ -38,6 +40,7 @@ import com.dataproxy.proxy.Socks5Server
 import com.dataproxy.proxy.SpeedSampler
 import com.dataproxy.util.ByteFormatter
 import com.dataproxy.util.RateUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,6 +96,19 @@ class ProxyService : Service() {
             blocker = AirplaneToggle::blocker,
             currentIp = ::probeCellularIp,
             reconnect = ::cycleRadio,
+            airplaneStuck = { airplaneStuckReason },
+        )
+    }
+
+    /** Set by [cycleRadio] when the last cycle left airplane mode on; read by the rotator. */
+    @Volatile private var airplaneStuckReason: String? = null
+
+    /** The "off" command with a read-back of the setting and retries. Lazy: needs applicationContext. */
+    private val airplaneRestorer by lazy {
+        AirplaneRestorer(
+            isOn = { AirplaneToggle.isOn(applicationContext) },
+            disable = AirplaneToggle::disable,
+            log = { Log.i(TAG, it) },
         )
     }
 
@@ -114,6 +130,7 @@ class ProxyService : Service() {
     private var controlServer: ControlServer? = null
     private var gateway: GatewayTunnel? = null
     private var gatewayIpJob: Job? = null
+    private var gatewayWatchdogJob: Job? = null
     private var startJob: Job? = null
     private var publishJob: Job? = null
     private var cellularWatchJob: Job? = null
@@ -281,6 +298,7 @@ class ProxyService : Service() {
         server?.stop(); server = null
         controlServer?.stop(); controlServer = null
         gatewayIpJob?.cancel(); gatewayIpJob = null
+        gatewayWatchdogJob?.cancel(); gatewayWatchdogJob = null
         gateway?.stop(); gateway = null
         wifi.stop()
         _gatewayStatus.value = GatewayStatus.Off
@@ -367,6 +385,38 @@ class ProxyService : Service() {
         )
         gateway = tunnel
         tunnel.start()
+        val watchdog = GatewayWatchdog(
+            status = _gatewayStatus,
+            recover = ::recoverGatewayLink,
+            log = { Log.i(TAG, "watchdog: $it") },
+        )
+        gatewayWatchdogJob = scope.launch { watchdog.run() }
+    }
+
+    /**
+     * The gateway link has been down for minutes: undo what usually causes
+     * it. Airplane mode left on (after a rotation whose "off" failed), and a
+     * Wi-Fi callback that never reported the network. The tunnel's wait on
+     * [wifi] ends by itself when the network shows up again.
+     */
+    private suspend fun recoverGatewayLink() {
+        try {
+            if (rotationGate.isRunning) {
+                Log.i(TAG, "watchdog: a rotation is running, leaving airplane mode alone")
+            } else if (AirplaneToggle.isOn(applicationContext)) {
+                Log.w(TAG, "watchdog: airplane mode is on, turning it off")
+                val stuck = airplaneRestorer.ensureOff()
+                Log.i(TAG, "watchdog: airplane mode " + (stuck?.let { "still on: $it" } ?: "is off"))
+            } else {
+                Log.i(TAG, "watchdog: airplane mode is off")
+            }
+            Log.i(TAG, "watchdog: re-registering the Wi-Fi callback")
+            Log.i(TAG, "watchdog: " + wifi.reregister())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "watchdog recovery failed: $e")
+        }
     }
 
     private fun gatewayPhoneInfo(): PhoneInfo {
@@ -398,13 +448,24 @@ class ProxyService : Service() {
      */
     private suspend fun cycleRadio(): Boolean {
         val old = cellular.current()
+        airplaneStuckReason = null
         try {
-            AirplaneToggle.cycle()
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "airplane cycle failed: ${e.message}")
-            return false
+            val stuck = AirplaneToggle.cycle(airplaneRestorer)
+            if (stuck != null) {
+                Log.e(TAG, "airplane mode stuck on after the cycle: $stuck")
+                airplaneStuckReason = stuck
+                return false
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: InvocationTargetException) {
             Log.w(TAG, "Shizuku call failed: ${e.targetException}")
+            return false
+        } catch (e: Exception) {
+            // Not just IllegalStateException: any escape would end the
+            // rotation job with no result, and the gateway would never get
+            // its rotate_result.
+            Log.w(TAG, "airplane cycle failed: ${e.message}")
             return false
         }
         return cellular.awaitReplaced(old, 45_000L) != null

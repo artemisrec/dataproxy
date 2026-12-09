@@ -57,4 +57,21 @@ class IpRotatorTest {
         assertEquals(IpRotator.Result.NoMobileData, rotator(listOf("1.1.1.1"), reconnects = listOf(false)).first.rotate())
         assertEquals(IpRotator.Result.NoMobileData, rotator(listOf("1.1.1.1", null)).first.rotate())
     }
+
+    @Test
+    fun `a failed reconnect that left airplane mode on is reported as stuck, not as no mobile data`() = runTest {
+        val r = IpRotator(
+            blocker = { null },
+            currentIp = { "1.1.1.1" },
+            reconnect = { false },
+            clock = { 0L },
+            airplaneStuck = { "Shizuku is not running" },
+        )
+        val result = r.rotate()
+        assertEquals(IpRotator.Result.AirplaneStuck("Shizuku is not running"), result)
+        assertEquals(
+            RotationReport(7, error = "airplane mode stuck on: Shizuku is not running"),
+            RotationReport.of(7, result),
+        )
+    }
 }

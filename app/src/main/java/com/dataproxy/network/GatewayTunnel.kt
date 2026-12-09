@@ -106,6 +106,8 @@ class GatewayTunnel(
         val handshakeTimeoutMs: Int = 10_000,
         /** Wait after any ENROLL refusal, and after `ERR revoked` on CONTROL, instead of the backoff. */
         val enrollRetryMs: Long = 60_000L,
+        /** How often the wait for Wi-Fi logs that it is still going. */
+        val waitLogMs: Long = 60_000L,
     )
 
     private val scope = CoroutineScope(
@@ -149,7 +151,12 @@ class GatewayTunnel(
             val net = link.network.value
             if (net == null) {
                 publish(GatewayStatus.WaitingForWifi)
-                link.network.first { it != null }
+                log("waiting for Wi-Fi")
+                var waitedMs = 0L
+                while (withTimeoutOrNull(timing.waitLogMs) { link.network.first { it != null } } == null) {
+                    waitedMs += timing.waitLogMs
+                    log("still waiting for Wi-Fi after ${waitedMs / 1000} s")
+                }
                 // A fresh network starts the backoff over too.
                 backoff.reset()
                 retrying = false
