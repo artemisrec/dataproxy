@@ -4,6 +4,34 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Debug builds carry the commit they were made from in versionName
+// (e.g. 1.4-debug+a257085, plus -dirty for uncommitted changes). The sha comes
+// from -PdataproxyGitSha / DATAPROXY_GIT_SHA first (for builds from a copy
+// without .git), else `git`; if neither works the suffix is plain -debug.
+val debugVersionSuffix: String = run {
+    val override = (providers.gradleProperty("dataproxyGitSha").orNull
+        ?: System.getenv("DATAPROXY_GIT_SHA"))?.trim().orEmpty()
+    fun git(vararg args: String): String? = try {
+        val p = ProcessBuilder(listOf("git") + args)
+            .directory(rootDir).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim()
+        if (p.waitFor() == 0) out else null
+    } catch (e: Exception) {
+        null
+    }
+    if (override.isNotEmpty()) {
+        "-debug+$override"
+    } else {
+        val sha = git("rev-parse", "--short=7", "HEAD")?.takeIf { Regex("[0-9a-f]{7,}").matches(it) }
+        if (sha == null) {
+            "-debug"
+        } else {
+            val dirty = !git("status", "--porcelain").isNullOrEmpty()
+            "-debug+$sha" + if (dirty) "-dirty" else ""
+        }
+    }
+}
+
 android {
     namespace = "com.dataproxy"
     compileSdk = 36
@@ -59,7 +87,7 @@ android {
         debug {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = debugVersionSuffix
         }
     }
 

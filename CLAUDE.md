@@ -67,6 +67,11 @@ reinstalled from the command-line tools in Oct 2026 and has no
 `local.properties`, so `ANDROID_HOME` must be set. `adb` is also at
 `/usr/bin/adb`.
 
+Debug builds are versioned `<versionName>-debug+<short sha>` (`-dirty` appended
+when the tree has uncommitted changes), read from `git`. When building from a
+copy without `.git`, pass the sha with `-PdataproxyGitSha=<sha>` or env
+`DATAPROXY_GIT_SHA` (it takes precedence); with neither, the suffix is `-debug`.
+
 If multiple ADB devices show up (e.g. an emulator + the phone), pass
 `-s R5CY50CMNWM`, that's the physical Samsung the user actually tests on.
 
