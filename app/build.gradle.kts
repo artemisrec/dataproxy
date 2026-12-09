@@ -11,11 +11,14 @@ plugins {
 val debugVersionSuffix: String = run {
     val override = (providers.gradleProperty("dataproxyGitSha").orNull
         ?: System.getenv("DATAPROXY_GIT_SHA"))?.trim().orEmpty()
+    // providers.exec, not ProcessBuilder: the configuration cache rejects the latter.
     fun git(vararg args: String): String? = try {
-        val p = ProcessBuilder(listOf("git") + args)
-            .directory(rootDir).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText().trim()
-        if (p.waitFor() == 0) out else null
+        val r = providers.exec {
+            commandLine(listOf("git") + args)
+            workingDir = rootDir
+            isIgnoreExitValue = true
+        }
+        if (r.result.get().exitValue == 0) r.standardOutput.asText.get().trim() else null
     } catch (e: Exception) {
         null
     }
