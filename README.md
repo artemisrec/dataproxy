@@ -89,7 +89,8 @@ with Python 3 and [adb](https://developer.android.com/tools/releases/platform-to
    internet on the computer, pass `--shizuku-apk PATH`.
 4. Finish on the phone, as the script prints: turn on the proxy with the power
    button, tap **Allow all the time** when Shizuku asks, then open **Anti-Kill**
-   and tap **Set up this phone**.
+   and tap **Set up this phone** on the **Gateway phone** card. The card shows
+   what is ready and what is still missing.
 
 Shizuku's server does not survive a restart of the phone. After one, connect the
 cable and run:
@@ -104,7 +105,8 @@ Android, and Samsung, Xiaomi, Huawei and OnePlus in particular, will kill a
 background proxy to save battery. The **Anti-Kill** screen shows which of the
 relevant settings are still missing and links straight to them: battery
 optimisation, auto-launch, background activity and the Recents lock. It can also
-restart the proxy automatically after a reboot.
+restart the proxy automatically after a reboot (on by default in builds with a
+gateway enroll key).
 
 ## Protocol support
 
@@ -137,6 +139,7 @@ by IP, that lookup never reaches the phone. Enable remote DNS on the client.
 | `RECEIVE_BOOT_COMPLETED` | Optional auto-start after reboot |
 | `WAKE_LOCK` | Hold the CPU awake while proxying |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Prompt to exempt the app from Doze |
+| `WRITE_SECURE_SETTINGS` | Gateway phones only, granted by **Set up this phone** through Shizuku: keeps Wi-Fi on during an IP change |
 
 Nothing is collected or sent anywhere. Traffic counters and the device list are
 in-memory only and reset when the proxy stops.

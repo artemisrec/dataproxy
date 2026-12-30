@@ -32,6 +32,9 @@ import com.dataproxy.network.PublicIpProbe
 import com.dataproxy.network.PublicIpTracker
 import com.dataproxy.network.RotationGate
 import com.dataproxy.network.RotationReport
+import com.dataproxy.network.ShizukuBinderRequest
+import com.dataproxy.network.ShizukuReconnect
+import com.dataproxy.network.ShizukuShell
 import com.dataproxy.network.WifiNetworkLink
 import com.dataproxy.network.gatewayConfigProblem
 import com.dataproxy.proxy.AuthConfig
@@ -39,8 +42,10 @@ import com.dataproxy.proxy.ConnectionRegistry
 import com.dataproxy.proxy.Socks5Connection
 import com.dataproxy.proxy.Socks5Server
 import com.dataproxy.proxy.SpeedSampler
+import com.dataproxy.util.AndroidPhoneReads
 import com.dataproxy.util.ByteFormatter
 import com.dataproxy.util.RateUnit
+import com.dataproxy.util.repairAirplaneRadios
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +136,7 @@ class ProxyService : Service() {
     private var controlServer: ControlServer? = null
     @Volatile private var gateway: GatewayTunnel? = null
     private var gatewayWatchdogJob: Job? = null
+    private var shizukuJob: Job? = null
     private var startJob: Job? = null
     private var publishJob: Job? = null
     private var cellularWatchJob: Job? = null
@@ -269,6 +275,8 @@ class ProxyService : Service() {
             if (srv.running) {
                 startControlServer(bindAddress)
                 startGateway()
+                // Both change the IP through Shizuku.
+                if (controlServer != null || gateway != null) startShizukuReconnect()
                 _state.value = State.Running(bindAddress, port)
                 acquireWakeLock()
                 startSampling()
@@ -299,6 +307,7 @@ class ProxyService : Service() {
         controlServer?.stop(); controlServer = null
         ipTracker?.stop(); ipTracker = null
         gatewayWatchdogJob?.cancel(); gatewayWatchdogJob = null
+        shizukuJob?.cancel(); shizukuJob = null
         gateway?.stop(); gateway = null
         wifi.stop()
         _gatewayStatus.value = GatewayStatus.Off
@@ -338,6 +347,8 @@ class ProxyService : Service() {
     private fun startGateway() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         if (!GatewayPrefs.enabled(prefs)) return
+        val reads = AndroidPhoneReads(applicationContext)
+        repairAirplaneRadios(reads, reads::writeAirplaneRadios) { Log.i(TAG, it) }
         val url = prefs.getString(PREF_GATEWAY_URL, null) ?: GatewayEndpoint.DEFAULT_URL
         // With an enroll key compiled in and no typed token, the phone uses
         // its own token and enrolls itself; never the user's field.
@@ -398,6 +409,16 @@ class ProxyService : Service() {
             log = { Log.i(TAG, "watchdog: $it") },
         )
         gatewayWatchdogJob = scope.launch { watchdog.run() }
+    }
+
+    /** Ask for Shizuku's binder while we have none, see [ShizukuReconnect]. */
+    private fun startShizukuReconnect() {
+        val reconnect = ShizukuReconnect(
+            connected = ShizukuShell::running,
+            request = { ShizukuBinderRequest.send(applicationContext) },
+            onConnected = { ShizukuShell.remember(applicationContext) },
+        )
+        shizukuJob = scope.launch { reconnect.run() }
     }
 
     /**

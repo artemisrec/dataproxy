@@ -307,7 +307,9 @@ on one side only.
   60 s for it. `runLoop` logs "waiting for
   Wi-Fi" and again each minute.
 - Settings (`gateway_enabled`, `gateway_url`, `gateway_token`) live on the
-  Listen screen's Gateway card and are read once per proxy start.
+  Listen screen's Gateway card and are read once per proxy start. The words
+  for the gateway's state are `gatewayStatusText`
+  (`ui/components/GatewayStatusLine.kt`), shared with the Gateway phone card.
 - **Self-enrollment** (`docs/gateway-protocol.md`, "Enrollment"): with
   `BuildConfig.GATEWAY_ENROLL_KEY` compiled in (gradle property
   `dataproxyEnrollKey` or env `DATAPROXY_ENROLL_KEY`; never in the source
@@ -434,8 +436,9 @@ is a settings-guidance hub plus a boot-restore toggle, not another process.
 - **Entry point is the `🛡 Anti-Kill` header chip** (see UI conventions), which
   opens `Tab.AntiKill` to `AntiKillScreen`.
 - **`AntiKillScreen`** (`ui/screens/`, a `BackHandler` subscreen): a
-  "What is this?" explainer (help icon in the `TopBar`), a progress hero, a
-  **Start after reboot** toggle card, and five expandable step cards.
+  "What is this?" explainer (help icon in the `TopBar`), the **Gateway
+  phone** card when the gateway is on (see New phone setup), a progress hero,
+  a **Start after reboot** toggle card, and five expandable step cards.
   Notifications + battery are auto-detected (live check); Auto-launch /
   Background activity / Lock in Recents are manual OEM steps (an "Open
   settings" button + an "I've done this" switch).
@@ -454,9 +457,49 @@ is a settings-guidance hub plus a boot-restore toggle, not another process.
   saved bind address/port. Semantics: toggle ON = start the proxy on **every**
   boot, not "restore last running state". Relies on the `specialUse` FGS type
   (see invariant), `dataSync` would throw here on Android 15+.
+- **The toggle's default depends on the build.** Until the user flips it, it
+  is on when an enroll key is compiled in (`GatewayPrefs.enrollAvailable`, a
+  gateway phone must come back after a restart by itself) and off otherwise.
+  A saved choice always wins. `BootReceiver` and the switch both read
+  `AntiKillPreferences.autoStartOnBoot`, keep it that way.
 - `MainViewModel.autoStartOnBoot` (StateFlow) + `setAutoStartOnBoot` back the
   toggle; the bind/port pref keys were centralized onto `ProxyService`
   (`PREF_BIND_ADDRESS` / `PREF_PORT`) so `BootReceiver` can read them.
+
+## New phone setup
+
+A gateway phone needs more than the Anti-Kill steps. `scripts/new_phone.py`
+does the part that needs a computer; the rest is one button on the **Gateway
+phone** card at the top of Anti-Kill (only when the gateway is switched on).
+
+- **"Set up this phone"** (`util/PhoneSetup.kt`, run through Shizuku): grants
+  `WRITE_SECURE_SETTINGS`, removes only `wifi` from Settings.Global
+  `airplane_mode_radios` (so an IP change does not take Wi-Fi, and with it the
+  gateway, down), grants `POST_NOTIFICATIONS` (API 33+) and exempts the app
+  from battery optimization. Every step is skipped when already in place and
+  read back afterwards, never trust the exit code. A failed step stops none of
+  the others and its reason shows on the card. A missing radio list (null) is
+  not written: Android's default applies then, and DataProxy does not guess
+  what else belongs in the list.
+- **Self-repair:** at every proxy start with the gateway on, `ProxyService`
+  takes `wifi` out again if the system put it back. It needs
+  `WRITE_SECURE_SETTINGS`, not Shizuku.
+- **The card is decided by `phoneSetupState`** (`ui/components/
+  PhoneSetupState.kt`), a pure function with JVM tests; `MainViewModel`
+  gathers the facts every 1.5 s while the screen is in front. With Shizuku
+  off it cannot ask for the permission, so it shows what Shizuku said last
+  (`ShizukuShell.remember`).
+- **`ShizukuShell`** (`network/`) is the only place that runs commands;
+  `AirplaneToggle` uses it too.
+- **Why `ShizukuReconnect` exists:** when Shizuku is started while DataProxy
+  already runs in the background, its server's binder does not reach us (seen
+  on Android 17), so IP change stayed unavailable until the app was opened.
+  While the proxy runs without a connection, the app broadcasts
+  `REQUEST_BINDER` to the Shizuku app at start and every 30 s (the card does
+  the same while it is open). The answer comes as transaction 1 on our own
+  binder and is **only accepted from the Shizuku app's uid**: any other app
+  could hand us a binder we would then send shell commands to. Don't drop that
+  check.
 
 ## Fixed in v1.2 (don't undo)
 

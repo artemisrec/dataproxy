@@ -6,8 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dataproxy.network.CellularNetworkProvider
@@ -16,19 +19,33 @@ import com.dataproxy.network.GatewayEndpoint
 import com.dataproxy.network.GatewayPrefs
 import com.dataproxy.network.GatewayStatus
 import com.dataproxy.network.NetworkInterfaceLister
+import com.dataproxy.network.ShizukuBinderRequest
+import com.dataproxy.network.ShizukuShell
+import com.dataproxy.network.ShizukuStatus
 import com.dataproxy.proxy.ConnectionRegistry
 import com.dataproxy.proxy.Socks5Server
 import com.dataproxy.proxy.SpeedSampler
 import com.dataproxy.service.ProxyService
+import com.dataproxy.ui.components.PhoneSetupFacts
+import com.dataproxy.ui.components.PhoneSetupState
+import com.dataproxy.ui.components.ShizukuAction
+import com.dataproxy.ui.components.phoneSetupState
 import com.dataproxy.ui.theme.ThemeMode
+import com.dataproxy.util.AndroidPhoneReads
 import com.dataproxy.util.AntiKillPreferences
+import com.dataproxy.util.PhoneSetup
 import com.dataproxy.util.RateUnit
+import com.dataproxy.util.SetupStep
+import com.dataproxy.util.keepsWifi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -138,6 +155,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _autoStartOnBoot = MutableStateFlow(AntiKillPreferences.autoStartOnBoot(app))
     val autoStartOnBoot: StateFlow<Boolean> = _autoStartOnBoot.asStateFlow()
+
+    /** The Anti-Kill screen's Gateway phone card; null when there is none to show. */
+    private val _phoneSetup = MutableStateFlow<PhoneSetupState?>(null)
+    val phoneSetup: StateFlow<PhoneSetupState?> = _phoneSetup.asStateFlow()
+
+    private val phoneReads = AndroidPhoneReads(app)
+    private var setupRunning = false
+    private var setupFailures = emptyMap<SetupStep, String>()
+    private var shizukuAskedAt = 0L
 
     private var bound: ProxyService? = null
     private val collectors = mutableListOf<Job>()
@@ -250,6 +276,76 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _autoStartOnBoot.value = enabled
     }
 
+    /** Read the phone again for the card; the screen calls this while it is open. */
+    fun refreshPhoneSetup() {
+        viewModelScope.launch { updatePhoneSetup() }
+    }
+
+    private suspend fun updatePhoneSetup() {
+        val app = getApplication<Application>()
+        val facts = withContext(Dispatchers.Default) {
+            val shizuku = ShizukuShell.status(app)
+            // With the proxy off nobody else asks, and Shizuku started just now
+            // would go unnoticed.
+            val now = SystemClock.elapsedRealtime()
+            if (shizuku == ShizukuStatus.NotRunning && now - shizukuAskedAt >= SHIZUKU_ASK_MS) {
+                shizukuAskedAt = now
+                ShizukuBinderRequest.send(app)
+            }
+            ShizukuShell.remember(app)
+            PhoneSetupFacts(
+                gatewayEnabled = _gatewayEnabled.value,
+                shizuku = shizuku,
+                allowedBefore = ShizukuShell.allowedBefore(app),
+                restartedSinceShizuku = ShizukuShell.restartedSinceSeen(app),
+                wifiStaysOn = keepsWifi(phoneReads.airplaneRadios()),
+                secureSettings = phoneReads.hasSecureSettings(),
+                notifications = phoneReads.notificationsAllowed(),
+                battery = phoneReads.batteryExempt(),
+                gateway = _gatewayStatus.value,
+                selfEnrolled = gatewayEnrollAvailable && !_gatewayManual.value,
+            )
+        }
+        _phoneSetup.value = phoneSetupState(
+            facts.copy(busy = setupRunning, failures = setupFailures),
+        )
+    }
+
+    fun runPhoneSetup() {
+        if (setupRunning) return
+        setupRunning = true
+        setupFailures = emptyMap()
+        viewModelScope.launch {
+            try {
+                updatePhoneSetup()
+                val setup = PhoneSetup(ShizukuShell, phoneReads, getApplication<Application>().packageName)
+                setupFailures = withContext(Dispatchers.Default) { setup.run() }
+            } finally {
+                setupRunning = false
+            }
+            updatePhoneSetup()
+        }
+    }
+
+    fun onShizukuAction(action: ShizukuAction) {
+        val app = getApplication<Application>()
+        // Each of these can fail on a phone without a browser or a launcher
+        // entry; the card then simply stays as it was.
+        runCatching {
+            when (action) {
+                ShizukuAction.Allow -> ShizukuShell.requestPermission()
+                ShizukuAction.Download -> app.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_DOWNLOAD_URL))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                ShizukuAction.Open -> app.startActivity(
+                    checkNotNull(app.packageManager.getLaunchIntentForPackage(ShizukuShell.PACKAGE))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }.onFailure { Log.w("MainViewModel", "Shizuku action $action failed: $it") }
+    }
+
     fun cycleThemeMode() {
         val next = when (_themeMode.value) {
             ThemeMode.System -> ThemeMode.Light
@@ -291,5 +387,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val SHIZUKU_ASK_MS = 3_000L
+        private const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
     }
 }

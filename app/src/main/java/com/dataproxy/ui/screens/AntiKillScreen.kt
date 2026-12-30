@@ -51,6 +51,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.dataproxy.ui.components.PhoneSetupCard
 import com.dataproxy.ui.theme.Accent
 import com.dataproxy.ui.theme.OutlineSoft
 import com.dataproxy.ui.theme.OutlineStrong
@@ -83,6 +86,7 @@ import com.dataproxy.ui.viewmodel.MainViewModel
 import com.dataproxy.util.AntiKillPreferences
 import com.dataproxy.util.AntiKillStep
 import com.dataproxy.util.OemHelper
+import kotlinx.coroutines.delay
 
 @Composable
 fun AntiKillScreen(
@@ -127,6 +131,20 @@ fun AntiKillScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    // The Gateway phone card: read the phone again while the screen is in
+    // front, which also covers coming back from Shizuku or the settings.
+    val phoneSetup by viewModel.phoneSetup.collectAsStateWithLifecycle()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                viewModel.refreshPhoneSetup()
+                delay(1500)
+            }
+        }
+    }
+    // Its setup button grants two of the steps below.
+    LaunchedEffect(phoneSetup) { reSync() }
 
     fun isGranted(step: AntiKillStep): Boolean = when (step) {
         AntiKillStep.Notifications -> notifGranted
@@ -192,6 +210,13 @@ fun AntiKillScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             WhatIsThisBanner(visible = infoExpanded, onClose = { infoExpanded = false })
+            phoneSetup?.let {
+                PhoneSetupCard(
+                    state = it,
+                    onShizukuAction = viewModel::onShizukuAction,
+                    onSetUp = viewModel::runPhoneSetup,
+                )
+            }
             HeroCard(pct = pct, granted = grantedCount, total = total, allDone = allDone)
             AutoStartCard(enabled = autoStart, onToggle = viewModel::setAutoStartOnBoot)
             AntiKillStep.entries.forEach { step ->

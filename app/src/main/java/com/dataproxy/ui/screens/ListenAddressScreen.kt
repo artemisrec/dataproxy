@@ -63,10 +63,9 @@ import com.dataproxy.network.NetworkInterfaceLister
 import com.dataproxy.service.ProxyService
 import com.dataproxy.ui.components.Pill
 import com.dataproxy.ui.components.StatusDot
+import com.dataproxy.ui.components.gatewayStatusLine
 import com.dataproxy.ui.theme.Accent
 import com.dataproxy.ui.theme.Danger
-import com.dataproxy.ui.theme.Info
-import com.dataproxy.ui.theme.Warning
 import com.dataproxy.ui.theme.OutlineSoft
 import com.dataproxy.ui.theme.OutlineStrong
 import com.dataproxy.ui.theme.SurfaceLow
@@ -321,31 +320,6 @@ private fun GatewayCard(
             }
         }
     }
-}
-
-/** The status line under the Gateway title, and its dot colour. */
-@Composable
-private fun gatewayStatusLine(
-    status: GatewayStatus,
-    enabled: Boolean,
-    selfEnrolled: Boolean,
-): Pair<String, Color> = when (status) {
-    GatewayStatus.Enrolling -> "Enrolling" to Info
-    is GatewayStatus.EnrollRefused ->
-        "Enrollment refused: ${status.reason}, retrying in ${status.retryMs / 1000} s" to Danger
-    is GatewayStatus.Revoked ->
-        "Revoked by the operator, retrying in ${status.retryMs / 1000} s" to Danger
-    is GatewayStatus.Connected -> (
-        if (selfEnrolled) "Enrolled as phone ${status.phoneId}, connected (${status.idle} idle)"
-        else "Connected (phone ${status.phoneId}, ${status.idle} idle)"
-    ) to Accent
-    GatewayStatus.Off ->
-        (if (enabled) "Off, starts with the proxy" else "Off") to TextMuted
-    is GatewayStatus.Misconfigured -> "Not started: ${status.reason}" to Danger
-    GatewayStatus.WaitingForWifi -> "Waiting for Wi-Fi" to Warning
-    GatewayStatus.Connecting -> "Connecting" to Info
-    is GatewayStatus.Refused -> "Refused: ${status.reason}" to Danger
-    is GatewayStatus.Reconnecting -> "Reconnecting after error: ${status.error}" to Warning
 }
 
 @Composable

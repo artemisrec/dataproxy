@@ -26,6 +26,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Not granted at install: "Set up this phone" grants it through Shizuku,
+         so a gateway phone can keep Wi-Fi out of airplane mode by itself. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Package visibility (Android 11+) so OemHelper can resolveActivity() the
          per-manufacturer auto-start / battery / background-activity screens. -->
@@ -43,6 +48,8 @@
         <package android:name="com.asus.mobilemanager" />
         <package android:name="com.samsung.android.lool" />
         <package android:name="com.samsung.android.sm_cn" />
+        <!-- Shizuku: whether it is installed, its uid and its launcher. -->
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
