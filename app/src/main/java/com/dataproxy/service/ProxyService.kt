@@ -29,6 +29,7 @@ import com.dataproxy.network.GatewayWatchdog
 import com.dataproxy.network.IpRotator
 import com.dataproxy.network.PhoneInfo
 import com.dataproxy.network.PublicIpProbe
+import com.dataproxy.network.PublicIpTracker
 import com.dataproxy.network.RotationGate
 import com.dataproxy.network.RotationReport
 import com.dataproxy.network.WifiNetworkLink
@@ -123,13 +124,12 @@ class ProxyService : Service() {
     /** Repeated in every gateway hello; kept across proxy restarts. */
     private val lastGatewayRotation = AtomicReference<RotationReport?>(null)
 
-    /** Public cellular IP for the gateway hello: probed when the tunnel starts, updated by rotations. */
-    @Volatile private var knownPublicIp: String? = null
+    /** The public cellular IP for the gateway hello; there while the tunnel is. */
+    @Volatile private var ipTracker: PublicIpTracker? = null
 
     private var server: Socks5Server? = null
     private var controlServer: ControlServer? = null
-    private var gateway: GatewayTunnel? = null
-    private var gatewayIpJob: Job? = null
+    @Volatile private var gateway: GatewayTunnel? = null
     private var gatewayWatchdogJob: Job? = null
     private var startJob: Job? = null
     private var publishJob: Job? = null
@@ -297,7 +297,7 @@ class ProxyService : Service() {
         cellularWatchJob?.cancel(); cellularWatchJob = null
         server?.stop(); server = null
         controlServer?.stop(); controlServer = null
-        gatewayIpJob?.cancel(); gatewayIpJob = null
+        ipTracker?.stop(); ipTracker = null
         gatewayWatchdogJob?.cancel(); gatewayWatchdogJob = null
         gateway?.stop(); gateway = null
         wifi.stop()
@@ -356,8 +356,15 @@ class ProxyService : Service() {
         }
         val endpoint = GatewayEndpoint.parse(url) ?: return
 
-        knownPublicIp = null
-        gatewayIpJob = scope.launch { probeCellularIp()?.let { knownPublicIp = it } }
+        val tracker = PublicIpTracker(
+            scope = scope,
+            lookup = ::probeCellularIp,
+            onChange = { gateway?.phoneInfoChanged() },
+            isRotating = { rotationGate.isRunning },
+            log = { Log.i(TAG, it) },
+        )
+        ipTracker = tracker
+        tracker.start(cellular.current())
         wifi.start()
         val tunnel = GatewayTunnel(
             endpoint = endpoint,
@@ -425,15 +432,17 @@ class ProxyService : Service() {
             is CellularTechMonitor.TechState.OperatorOnly -> t.operator to null
             else -> null to null
         }
-        return PhoneInfo(publicIp = knownPublicIp, carrier = carrier, tech = tech)
+        return PhoneInfo(publicIp = ipTracker?.ip, carrier = carrier, tech = tech)
     }
 
     private fun rememberRotatedIp(result: IpRotator.Result) {
-        when (result) {
-            is IpRotator.Result.Rotated -> knownPublicIp = result.newIp
-            is IpRotator.Result.Unchanged -> knownPublicIp = result.ip
-            else -> Unit
-        }
+        ipTracker?.rotationFinished(
+            when (result) {
+                is IpRotator.Result.Rotated -> result.newIp
+                is IpRotator.Result.Unchanged -> result.ip
+                else -> null
+            },
+        )
     }
 
     private fun appVersion(): String = runCatching {
@@ -490,6 +499,7 @@ class ProxyService : Service() {
      * Listen for cellular drops while the proxy is up.
      * Drop → Paused (listener stays, new connects fail until data is back).
      * Recovery → back to Running.
+     * Every network that comes up is also reported to the IP tracker.
      */
     private fun startCellularWatch(addr: String, port: Int) {
         cellularWatchJob?.cancel()
@@ -498,6 +508,7 @@ class ProxyService : Service() {
                 val cur = _state.value
                 when (cs) {
                     is CellularNetworkProvider.State.Available -> {
+                        ipTracker?.networkAvailable(cs.network)
                         if (cur is State.Paused) {
                             _state.value = State.Running(addr, port)
                             updateNotification(addr, port, totals.value, rates.value)

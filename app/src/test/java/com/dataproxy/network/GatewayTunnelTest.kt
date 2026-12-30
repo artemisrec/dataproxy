@@ -22,7 +22,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -81,13 +83,14 @@ class GatewayTunnelTest {
             enrollRetryMs = ENROLL_RETRY_MS,
         ),
         enrollment: GatewayEnrollment? = null,
+        phoneInfo: () -> PhoneInfo = { PhoneInfo("1.1.1.1", "Hallon", "4G") },
     ): GatewayTunnel = GatewayTunnel(
         endpoint = GatewayEndpoint(tls = false, host = "127.0.0.1", port = gateway.port),
         token = TOKEN,
         appVersion = "1.4",
         link = link,
         rotation = RotationGate(rotator),
-        phoneInfo = { PhoneInfo("1.1.1.1", "Hallon", "4G") },
+        phoneInfo = phoneInfo,
         onClaimed = echo,
         onStatus = { statuses.add(it); statusFlow.value = it },
         lastRotation = lastRotation,
@@ -323,6 +326,109 @@ class GatewayTunnelTest {
             GatewayMessage.RotateResult(RotationReport(4, error = "airplane mode stuck on: Shizuku is not running")),
             control.nextMessage(),
         )
+    }
+
+    // ----------------------------------------------------- repeated hello
+
+    private fun info(ip: String?) = PhoneInfo(ip, "Hallon", "4G")
+
+    private fun Conn.nextIp(): String? = (nextMessage() as GatewayMessage.Hello).publicIp
+
+    /** A ping answered next: nothing else was on its way. */
+    private fun Conn.assertNothingPending() {
+        Thread.sleep(100)
+        send("""{"type":"ping"}""")
+        assertEquals(GatewayMessage.Pong, nextMessage())
+    }
+
+    @Test
+    fun `a fresh hello follows when the IP becomes known and when it changes, none when it is the same`() {
+        val first = CompletableDeferred<String?>()
+        var tunnel: GatewayTunnel? = null
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            val tracker = PublicIpTracker(
+                scope = scope,
+                lookup = { first.await() },
+                onChange = { tunnel?.phoneInfoChanged() },
+                isRotating = { false },
+            )
+            tracker.start("net-1")
+            tunnel = tunnel(phoneInfo = { info(tracker.ip) })
+            val control = gateway.nextControl()
+            assertEquals(null, control.nextIp())
+
+            first.complete("5.5.5.5")
+            assertEquals("5.5.5.5", control.nextIp())
+            tracker.rotationFinished("6.6.6.6")
+            assertEquals("6.6.6.6", control.nextIp())
+            tracker.rotationFinished("6.6.6.6")
+            control.assertNothingPending()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a change while the first hello is being built is not overtaken by it`() {
+        val ip = AtomicReference("1.1.1.1")
+        val reading = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val t = tunnel(phoneInfo = {
+            val read = ip.get()
+            if (calls.getAndIncrement() == 0) {
+                reading.countDown()
+                proceed.await(3, TimeUnit.SECONDS)
+            }
+            info(read)
+        })
+        val control = gateway.nextControl()
+        assertTrue(reading.await(3, TimeUnit.SECONDS))
+        ip.set("2.2.2.2")
+        t.phoneInfoChanged() // returns at once although the first hello is stuck
+        Thread.sleep(200)
+        proceed.countDown()
+        assertEquals("1.1.1.1", control.nextIp())
+        assertEquals("2.2.2.2", control.nextIp())
+    }
+
+    @Test
+    fun `concurrent changes never leave an old IP as the last hello`() {
+        val version = AtomicInteger(0)
+        val t = tunnel(phoneInfo = {
+            val read = version.get()
+            // Widens the gap between reading and writing.
+            Thread.sleep(ThreadLocalRandom.current().nextLong(4))
+            info("$read")
+        })
+        val control = gateway.nextControl()
+        assertEquals("0", control.nextIp())
+        val changes = 40
+        (1..changes).map {
+            thread {
+                version.incrementAndGet()
+                t.phoneInfoChanged()
+            }
+        }.forEach { it.join() }
+        val sent = List(changes) { control.nextIp()!!.toInt() }
+        assertEquals("an older IP followed a newer one: $sent", sent.sorted(), sent)
+        assertEquals(changes, sent.last())
+    }
+
+    @Test
+    fun `phoneInfoChanged without a live session does nothing`() {
+        link.network.value = null
+        val t = tunnel()
+        waitFor("waiting") { statuses.lastOrNull() == GatewayStatus.WaitingForWifi }
+        t.phoneInfoChanged()
+        link.network.value = "wifi"
+        val control = gateway.nextControl()
+        assertEquals("1.1.1.1", control.nextIp())
+        control.assertNothingPending()
+        t.stop()
+        t.phoneInfoChanged()
+        assertTrue(control.readsEof())
     }
 
     // --------------------------------------------------------- enrollment
