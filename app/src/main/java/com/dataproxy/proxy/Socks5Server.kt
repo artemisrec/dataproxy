@@ -2,6 +2,7 @@ package com.dataproxy.proxy
 
 import android.util.Log
 import com.dataproxy.network.CellularNetworkProvider
+import com.dataproxy.network.snapshot
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -220,7 +221,7 @@ class Socks5Server(
         // the listener is already closed above, so nothing new arrives, and
         // ConnectionRegistry retires stragglers by connection id, so whenever
         // they land they cannot disturb the next cycle.
-        val doomed = liveConnections.toList()
+        val doomed = liveConnections.snapshot()
         if (doomed.isNotEmpty()) {
             Log.i(TAG, "closing ${doomed.size} live connection(s)")
             // Deliberately NOT on `scope`, that is cancelled a few lines down

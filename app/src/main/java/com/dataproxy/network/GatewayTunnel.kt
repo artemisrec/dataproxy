@@ -136,7 +136,7 @@ class GatewayTunnel(
         scope.cancel()
         closeQuietly(dialing)
         session?.end("stopped")
-        claimed.toList().forEach(::closeQuietly)
+        claimed.snapshot().forEach(::closeQuietly)
         claimed.clear()
         onStatus(GatewayStatus.Off)
     }
@@ -530,7 +530,7 @@ class GatewayTunnel(
             }
             scope.cancel()
             closeQuietly(socket)
-            idleSockets.toList().forEach(::closeQuietly)
+            idleSockets.snapshot().forEach(::closeQuietly)
         }
     }
 
