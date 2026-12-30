@@ -281,6 +281,13 @@ on one side only.
   (`registerNetworkCallback` on `TRANSPORT_WIFI`, `Network.bindSocket`,
   `Network.getAllByName` for the gateway host). Never cellular, never
   `bindProcessToNetwork`. No Wi-Fi: status "Waiting for Wi-Fi".
+- **`hello` is sent again when the public IP changes.** `PublicIpTracker`
+  (one per gateway start, stopped in `fullCleanup()`) is the only holder of
+  that IP: looked up at start and when cellular comes back on a new network,
+  every 60 s until a lookup succeeds, or taken from a finished rotation. On a
+  real change it calls `GatewayTunnel.phoneInfoChanged()`, which shares one
+  lock with the first hello so older info never follows newer. A failed lookup
+  keeps the old IP, and an answer that predates a rotation is dropped.
 - **`RotationGate`** is the one-rotation-at-a-time guard shared by
   `ControlServer` and the tunnel, so the two cannot rotate at once.
   `RotationReport` holds the result fields and error texts both report.

@@ -64,11 +64,11 @@ data class PhoneInfo(val publicIp: String?, val carrier: String?, val tech: Stri
  * the phone dials out to the gateway, so prod can use it as a SOCKS5 proxy
  * from behind NAT.
  *
- * One control connection (handshake, hello, ping/pong, rotate) plus an idle
- * pool of data connections. When the gateway claims a data connection with
- * `0x01`, the socket goes to [onClaimed] (in the app, a [com.dataproxy.proxy
- * .Socks5Connection], so the outbound side is the usual cellular path) and a
- * replacement idle connection is opened at once.
+ * One control connection (handshake, hello, ping/pong, rotate; hello again on
+ * [phoneInfoChanged]) plus an idle pool of data connections. When the gateway
+ * claims a data connection with `0x01`, the socket goes to [onClaimed] (in
+ * the app, a [com.dataproxy.proxy.Socks5Connection], so the outbound side is
+ * the usual cellular path) and a replacement idle connection is opened at once.
  *
  * Owned by [com.dataproxy.service.ProxyService]: started with the proxy when
  * the gateway is enabled, stopped in its fullCleanup().
@@ -117,6 +117,8 @@ class GatewayTunnel(
 
     /** Guards status publication, so nothing is published after [stop] or for a dead session. */
     private val statusLock = Any()
+    /** Makes reading [phoneInfo] and writing the hello one step, so older info never follows newer. */
+    private val helloLock = Any()
     @Volatile private var stopped = false
     @Volatile private var session: Session? = null
     /** The control socket between dial and handshake, so [stop] can close it. */
@@ -137,6 +139,16 @@ class GatewayTunnel(
         claimed.toList().forEach(::closeQuietly)
         claimed.clear()
         onStatus(GatewayStatus.Off)
+    }
+
+    /**
+     * [phoneInfo] has new values: send a fresh hello on the live control
+     * connection. Without one this does nothing, the next connect sends a
+     * hello anyway. Returns at once; the write runs on the tunnel's scope.
+     */
+    fun phoneInfoChanged() {
+        val s = session ?: return
+        scope.launch { if (s.alive) sendHello(s) }
     }
 
     // -------------------------------------------------------------- control
@@ -269,13 +281,7 @@ class GatewayTunnel(
         log("connected as phone ${s.phoneId}, pool $poolSize")
         try {
             s.socket.soTimeout = 0
-            val info = runCatching(phoneInfo).getOrElse {
-                log("phone info unavailable: $it")
-                PhoneInfo(null, null, null)
-            }
-            s.send(
-                GatewayMessage.Hello(appVersion, info.publicIp, info.carrier, info.tech, lastRotation.get()),
-            )
+            sendHello(s)
             publishConnected(s)
 
             s.scope.launch { keepAlive(s) }
@@ -290,6 +296,16 @@ class GatewayTunnel(
             s.end("control connection closed")
             synchronized(statusLock) { if (session === s) session = null }
         }
+    }
+
+    private fun sendHello(s: Session): Unit = synchronized(helloLock) {
+        val info = runCatching(phoneInfo).getOrElse {
+            log("phone info unavailable: $it")
+            PhoneInfo(null, null, null)
+        }
+        s.send(
+            GatewayMessage.Hello(appVersion, info.publicIp, info.carrier, info.tech, lastRotation.get()),
+        )
     }
 
     private fun readControl(s: Session): String {
