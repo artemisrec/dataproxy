@@ -65,6 +65,39 @@ Use remote DNS so hostnames resolve over cellular rather than on the client:
 | Firefox | enable "Proxy DNS when using SOCKS v5" |
 | Chrome | uses remote DNS with SOCKS5 already |
 
+## New gateway phone
+
+One script does the part of setting up a gateway phone that needs a computer
+with Python 3 and [adb](https://developer.android.com/tools/releases/platform-tools).
+
+1. Get the APK: a DataProxy build with your gateway's enroll key
+   (`DATAPROXY_ENROLL_KEY=... ./gradlew :app:assembleRelease`, see
+   [Building](#building)).
+2. On the phone, turn on USB debugging: tap **Build number** seven times (under
+   Settings, About phone), then switch on **USB debugging** in Developer
+   options. On a Samsung phone also turn off **Auto Blocker** (Settings,
+   Security and privacy). Connect the cable and tap **Allow**.
+3. Run the script:
+
+   ```bash
+   python3 scripts/new_phone.py path/to/DataProxy.apk
+   ```
+
+   It installs DataProxy and Shizuku 13.6.0 (downloaded once, checksum
+   verified), starts Shizuku's server and opens DataProxy. Running it again is
+   safe. With several phones connected, pick one with `--serial`; without
+   internet on the computer, pass `--shizuku-apk PATH`.
+4. Finish on the phone, as the script prints: turn on the proxy with the power
+   button, tap **Allow all the time** when Shizuku asks, then open **Anti-Kill**
+   and tap **Set up this phone**.
+
+Shizuku's server does not survive a restart of the phone. After one, connect the
+cable and run:
+
+```bash
+python3 scripts/new_phone.py --start-shizuku
+```
+
 ## Staying alive in the background
 
 Android, and Samsung, Xiaomi, Huawei and OnePlus in particular, will kill a

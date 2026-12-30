@@ -75,6 +75,10 @@ copy without `.git`, pass the sha with `-PdataproxyGitSha=<sha>` or env
 If multiple ADB devices show up (e.g. an emulator + the phone), pass
 `-s R5CY50CMNWM`, that's the physical Samsung the user actually tests on.
 
+`scripts/new_phone.py` sets up a new gateway phone over USB (DataProxy, Shizuku,
+server start; README "New gateway phone"). Tests, no phone needed:
+`python3 -m unittest discover -s scripts`.
+
 ## Release process
 
 1. Bump `versionCode` + `versionName` in `app/build.gradle.kts`.
