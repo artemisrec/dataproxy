@@ -65,10 +65,10 @@ data class PhoneInfo(val publicIp: String?, val carrier: String?, val tech: Stri
  * from behind NAT.
  *
  * One control connection (handshake, hello, ping/pong, rotate; hello again on
- * [phoneInfoChanged]) plus an idle pool of data connections. When the gateway claims a data connection with
- * `0x01`, the socket goes to [onClaimed] (in the app, a [com.dataproxy.proxy
- * .Socks5Connection], so the outbound side is the usual cellular path) and a
- * replacement idle connection is opened at once.
+ * [phoneInfoChanged]) plus an idle pool of data connections. When the gateway
+ * claims a data connection with `0x01`, the socket goes to [onClaimed] (in
+ * the app, a [com.dataproxy.proxy.Socks5Connection], so the outbound side is
+ * the usual cellular path) and a replacement idle connection is opened at once.
  *
  * Owned by [com.dataproxy.service.ProxyService]: started with the proxy when
  * the gateway is enabled, stopped in its fullCleanup().
