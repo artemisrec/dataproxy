@@ -68,6 +68,7 @@ the gateway in artemisrec/odi. Both sides implement exactly this document.
    - phone to gateway, right after OK: `{"type":"hello","app_version":"1.4",
      "public_ip":"1.2.3.4"|null,"carrier":"Hallon"|null,"tech":"LTE"|null,
      "last_rotation":<rotation result or null>}`
+   - The phone may send `hello` again at any time on the same control connection, for example when its public IP becomes known or changes; the gateway takes the newest one.
    - gateway to phone: `{"type":"rotate","id":<int>}`
    - phone to gateway: `{"type":"rotate_started","id":N}` or
      `{"type":"rotate_refused","id":N,"error":"..."}` (a rotation already runs,
