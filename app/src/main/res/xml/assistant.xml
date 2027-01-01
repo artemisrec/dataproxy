@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android reads to offer DataProxy as an assistant app. supportsAssist
+     is required for the assistant role. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.dataproxy.assistant.AssistantSessionService"
+    android:recognitionService="com.dataproxy.assistant.AssistantRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

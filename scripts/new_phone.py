@@ -5,7 +5,7 @@ and opens DataProxy, then prints what is left to tap on the phone. Running it
 again is harmless: whatever is already in place is skipped.
 
     python3 scripts/new_phone.py path/to/DataProxy.apk
-    python3 scripts/new_phone.py --start-shizuku    # after the phone restarted
+    python3 scripts/new_phone.py --start-shizuku    # only if IP change needs Shizuku
 
 Needs adb (Android platform-tools). Standard library only.
 """
@@ -411,7 +411,10 @@ def set_up(args: argparse.Namespace, report: Report, run: Run, sleep: Callable[[
         "\nLeft to do on the phone:\n"
         "  1. Turn on the proxy with the power button.\n"
         '  2. Tap "Allow all the time" when Shizuku asks.\n'
-        '  3. Open Anti-Kill and tap "Set up this phone".'
+        '  3. Open Anti-Kill and tap "Set up this phone".\n'
+        "That makes DataProxy the phone's assistant app instead of Google, and IP change\n"
+        "then works by itself, also after a restart. Only if the card says it does not:\n"
+        "after a restart, connect the cable and run this script with --start-shizuku."
     )
 
 
@@ -428,7 +431,8 @@ def main(
     parser.add_argument(
         "--start-shizuku",
         action="store_true",
-        help="only start Shizuku's server and open DataProxy, after the phone restarted",
+        help="only start Shizuku's server and open DataProxy after a restart; needed only "
+        "when DataProxy could not become the phone's assistant app",
     )
     args = parser.parse_args(argv)
     if args.start_shizuku and args.apk:

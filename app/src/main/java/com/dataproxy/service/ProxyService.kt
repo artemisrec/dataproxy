@@ -58,7 +58,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -99,7 +98,7 @@ class ProxyService : Service() {
 
     private val rotator by lazy {
         IpRotator(
-            blocker = AirplaneToggle::blocker,
+            blocker = { AirplaneToggle.blocker(applicationContext) },
             currentIp = ::probeCellularIp,
             reconnect = ::cycleRadio,
             airplaneStuck = { airplaneStuckReason },
@@ -113,7 +112,7 @@ class ProxyService : Service() {
     private val airplaneRestorer by lazy {
         AirplaneRestorer(
             isOn = { AirplaneToggle.isOn(applicationContext) },
-            disable = AirplaneToggle::disable,
+            disable = { AirplaneToggle.disable(applicationContext) },
             log = { Log.i(TAG, it) },
         )
     }
@@ -275,7 +274,7 @@ class ProxyService : Service() {
             if (srv.running) {
                 startControlServer(bindAddress)
                 startGateway()
-                // Both change the IP through Shizuku.
+                // Both change the IP, through Shizuku unless we are the assistant app.
                 if (controlServer != null || gateway != null) startShizukuReconnect()
                 _state.value = State.Running(bindAddress, port)
                 acquireWakeLock()
@@ -322,7 +321,7 @@ class ProxyService : Service() {
      * port is taken the proxy keeps running without remote rotation.
      */
     private fun startControlServer(bindAddress: String) {
-        AirplaneToggle.requestPermissionIfNeeded()
+        AirplaneToggle.requestPermissionIfNeeded(applicationContext)
         val ctl = ControlServer(
             bindAddress = bindAddress,
             port = ControlServer.DEFAULT_PORT,
@@ -480,7 +479,7 @@ class ProxyService : Service() {
         val old = cellular.current()
         airplaneStuckReason = null
         try {
-            val stuck = AirplaneToggle.cycle(airplaneRestorer)
+            val stuck = AirplaneToggle.cycle(applicationContext, airplaneRestorer)
             if (stuck != null) {
                 Log.e(TAG, "airplane mode stuck on after the cycle: $stuck")
                 airplaneStuckReason = stuck
@@ -488,9 +487,6 @@ class ProxyService : Service() {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: InvocationTargetException) {
-            Log.w(TAG, "Shizuku call failed: ${e.targetException}")
-            return false
         } catch (e: Exception) {
             // Not just IllegalStateException: any escape would end the
             // rotation job with no result, and the gateway would never get

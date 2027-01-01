@@ -99,7 +99,7 @@ fun PhoneSetupCard(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Also grants notifications and the battery exemption below.",
+                "Makes DataProxy the assistant app instead of Google. Also grants notifications and the battery exemption below.",
                 style = MaterialTheme.typography.bodyMedium, color = TextMuted,
             )
         }

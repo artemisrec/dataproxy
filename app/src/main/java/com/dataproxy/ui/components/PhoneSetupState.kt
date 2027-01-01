@@ -7,6 +7,12 @@ import com.dataproxy.util.SetupStep
 /** What the Gateway phone card is decided from. */
 data class PhoneSetupFacts(
     val gatewayEnabled: Boolean,
+    /** DataProxy is the phone's assistant app. */
+    val assistant: Boolean,
+    /** It is, but Android has not started our assistant service yet. */
+    val assistantStarting: Boolean = false,
+    /** DataProxy has been the assistant app on this phone before. */
+    val wasAssistant: Boolean = false,
     val shizuku: ShizukuStatus,
     /** Shizuku allowed us the last time it was running. */
     val allowedBefore: Boolean,
@@ -36,7 +42,7 @@ data class SetupRowState(
 enum class SetupButton { Enabled, Disabled, Busy }
 
 data class PhoneSetupState(
-    /** Shizuku is off, so the IP cannot be changed. */
+    /** Neither the assistant route nor Shizuku can change the IP. */
     val alert: Boolean,
     val subtitle: String,
     val rows: List<SetupRowState>,
@@ -50,22 +56,27 @@ fun phoneSetupState(facts: PhoneSetupFacts): PhoneSetupState? {
     val shizuku = facts.shizuku
     val running = shizuku is ShizukuStatus.Ready || shizuku is ShizukuStatus.NotAllowed
     val connected = facts.gateway as? GatewayStatus.Connected
-    val setUp = facts.wifiStaysOn && facts.secureSettings && facts.notifications && facts.battery
+    val assistantWorks = facts.assistant && !facts.assistantStarting
+    val canChangeIp = assistantWorks || shizuku == ShizukuStatus.Ready
+    val setUp = facts.assistant && facts.wifiStaysOn && facts.secureSettings &&
+        facts.notifications && facts.battery
 
     // A failure is old news once the phone reports the step done.
     fun failure(step: SetupStep, done: Boolean): String? = facts.failures[step].takeUnless { done }
 
     val shizukuRow = SetupRowState(
         title = "Shizuku",
-        ok = running,
+        ok = running || setUp,
         detail = when {
             running -> "Running"
-            shizuku == ShizukuStatus.NotInstalled -> "Not installed"
+            shizuku == ShizukuStatus.NotInstalled ->
+                if (setUp) "Not installed, only needed for setup" else "Not installed"
+            setUp -> "Off, only needed for setup"
             facts.allowedBefore && facts.restartedSinceShizuku -> "Stopped when the phone restarted"
             else -> "Not running"
         },
         action = when {
-            running -> null
+            running || setUp -> null
             shizuku == ShizukuStatus.NotInstalled -> ShizukuAction.Download
             else -> ShizukuAction.Open
         },
@@ -89,6 +100,20 @@ fun phoneSetupState(facts: PhoneSetupFacts): PhoneSetupState? {
         },
     )
 
+    val assistantFailure = failure(SetupStep.Assistant, facts.assistant)
+    val ipRow = SetupRowState(
+        title = "IP change",
+        ok = assistantWorks,
+        detail = when {
+            assistantWorks -> "Works, also after a restart"
+            facts.assistant -> "Android has not started the assistant yet"
+            assistantFailure != null -> "Could not become the assistant app: $assistantFailure"
+            canChangeIp -> "Works until the phone restarts"
+            facts.wasAssistant -> "Off, DataProxy is no longer the assistant app"
+            else -> "Not set up yet"
+        },
+    )
+
     val radiosFailure = failure(SetupStep.WifiRadios, facts.wifiStaysOn)
     val secureFailure = failure(SetupStep.SecureSettings, facts.secureSettings)
     val wifiRow = SetupRowState(
@@ -109,7 +134,8 @@ fun phoneSetupState(facts: PhoneSetupFacts): PhoneSetupState? {
         else gatewayStatusText(facts.gateway, enabled = true, selfEnrolled = facts.selfEnrolled),
     )
 
-    val rows = listOf(shizukuRow, permissionRow, wifiRow, gatewayRow)
+    // The permission only matters while there is something left to set up.
+    val rows = listOfNotNull(ipRow, shizukuRow, permissionRow.takeUnless { setUp }, wifiRow, gatewayRow)
     // Notifications and battery have their own cards below; a row here only
     // to say why setting one up failed.
     val failed = listOfNotNull(
@@ -120,12 +146,12 @@ fun phoneSetupState(facts: PhoneSetupFacts): PhoneSetupState? {
     )
 
     val subtitle = when {
-        setUp && shizuku == ShizukuStatus.Ready && connected != null ->
+        setUp && !facts.assistantStarting && connected != null ->
             "Ready. Checked again every time the proxy starts."
-        !running && setUp && facts.allowedBefore ->
+        !canChangeIp && facts.allowedBefore ->
             if (connected != null) "Traffic works, but the IP cannot be changed."
-            else "The IP cannot be changed until Shizuku runs."
-        !running -> "Start Shizuku once, then DataProxy does the rest."
+            else "The IP cannot be changed."
+        !running && !setUp -> "Start Shizuku once, then DataProxy does the rest."
         else -> "${rows.count { it.ok }} of ${rows.size} ready"
     }
 
@@ -136,5 +162,5 @@ fun phoneSetupState(facts: PhoneSetupFacts): PhoneSetupState? {
         else -> SetupButton.Disabled
     }
 
-    return PhoneSetupState(alert = !running, subtitle = subtitle, rows = rows + failed, button = button)
+    return PhoneSetupState(alert = !canChangeIp, subtitle = subtitle, rows = rows + failed, button = button)
 }

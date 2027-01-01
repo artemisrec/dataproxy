@@ -92,8 +92,23 @@ with Python 3 and [adb](https://developer.android.com/tools/releases/platform-to
    and tap **Set up this phone** on the **Gateway phone** card. The card shows
    what is ready and what is still missing.
 
-Shizuku's server does not survive a restart of the phone. After one, connect the
-cable and run:
+**Set up this phone replaces Google as the phone's assistant app.** DataProxy
+takes the role because Android lets the assistant switch airplane mode, which is
+how the IP is changed. "Hey Google" and the long press for the assistant stop
+working on that phone. It listens for nothing and shows nothing. To put Google
+back, choose it under Settings, Apps, Default apps (Samsung: Choose default
+apps), Digital assistant app. DataProxy never takes the role back by itself: the
+card then says so, and **Set up this phone** makes it the assistant again.
+
+After a restart the phone comes back by itself: the proxy starts (see **Start
+after reboot** below), connects to the gateway and can change its IP, with
+nothing to run from the computer. This was tried on a phone without a screen
+lock; with a PIN or pattern it is untested.
+
+Shizuku's server does not survive a restart, and it is then only needed as a
+fallback: when another app is the assistant, or if switching airplane mode as the
+assistant does not work on that phone. To start it again, connect the cable and
+run:
 
 ```bash
 python3 scripts/new_phone.py --start-shizuku
@@ -140,6 +155,7 @@ by IP, that lookup never reaches the phone. Enable remote DNS on the client.
 | `WAKE_LOCK` | Hold the CPU awake while proxying |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Prompt to exempt the app from Doze |
 | `WRITE_SECURE_SETTINGS` | Gateway phones only, granted by **Set up this phone** through Shizuku: keeps Wi-Fi on during an IP change |
+| `BIND_VOICE_INTERACTION` (required of Android, not requested) | Gateway phones only: the assistant app services, disabled until **Set up this phone** enables them, so that airplane mode can be switched without Shizuku |
 
 Nothing is collected or sent anywhere. Traffic counters and the device list are
 in-memory only and reset when the proxy stops.

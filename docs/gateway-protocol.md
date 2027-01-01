@@ -72,7 +72,8 @@ the gateway in artemisrec/odi. Both sides implement exactly this document.
    - gateway to phone: `{"type":"rotate","id":<int>}`
    - phone to gateway: `{"type":"rotate_started","id":N}` or
      `{"type":"rotate_refused","id":N,"error":"..."}` (a rotation already runs,
-     or IpRotator.blocker() names a reason such as Shizuku missing).
+     or IpRotator.blocker() names a reason such as no way to switch airplane
+     mode).
    - phone to gateway, when a rotation ends (on the same control connection if
      it survived, otherwise as `last_rotation` in the next hello):
      `{"type":"rotate_result","id":N,"old_ip":..,"new_ip":..,"attempts":..,

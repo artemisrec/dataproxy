@@ -76,7 +76,8 @@ If multiple ADB devices show up (e.g. an emulator + the phone), pass
 `-s R5CY50CMNWM`, that's the physical Samsung the user actually tests on.
 
 `scripts/new_phone.py` sets up a new gateway phone over USB (DataProxy, Shizuku,
-server start; README "New gateway phone"). Tests, no phone needed:
+server start; README "New gateway phone"; its `--start-shizuku` is only for when
+the assistant route does not work). Tests, no phone needed:
 `python3 -m unittest discover -s scripts`.
 
 ## Release process
@@ -292,8 +293,8 @@ on one side only.
   `ControlServer` and the tunnel, so the two cannot rotate at once.
   `RotationReport` holds the result fields and error texts both report.
 - **A rotation always ends with airplane mode off, and a dead link is
-  revived.** `AirplaneToggle.cycle` hands the "off" step to `AirplaneRestorer`,
-  which reads `Settings.Global.AIRPLANE_MODE_ON` back and retries (about 60 s,
+  revived.** `AirplaneToggle.cycle` hands the "off" step to `AirplaneRestorer`
+  (both steps go through `AirplaneRoute`, see "Assistant route"), which reads `Settings.Global.AIRPLANE_MODE_ON` back and retries (about 60 s,
   seven tries); a phone still in airplane mode ends the rotation as
   `IpRotator.Result.AirplaneStuck`, reported as "airplane mode stuck on:
   <reason>" so `rotate_result` is always sent. `GatewayWatchdog` (a job in
@@ -301,8 +302,8 @@ on one side only.
   has not been `Connected` for 3 minutes, then every 3 minutes: it turns
   airplane mode off if it is on (not while a rotation runs) and calls
   `WifiNetworkLink.reregister()`, which re-registers the callback and seeds
-  `network` from a connected Wi-Fi network. Shizuku can die with Wi-Fi, so
-  every call is allowed to fail and is logged. The restore after a cancelled
+  `network` from a connected Wi-Fi network. Shizuku can die with Wi-Fi and the
+  assistant step can fail, so every call is allowed to fail and is logged. The restore after a cancelled
   cycle is NonCancellable, so stopping the proxy mid-rotation can wait up to
   60 s for it. `runLoop` logs "waiting for
   Wi-Fi" and again each minute.
@@ -466,13 +467,54 @@ is a settings-guidance hub plus a boot-restore toggle, not another process.
   toggle; the bind/port pref keys were centralized onto `ProxyService`
   (`PREF_BIND_ADDRESS` / `PREF_PORT`) so `BootReceiver` can read them.
 
+## Assistant route (IP change without Shizuku)
+
+Shizuku stops at every restart, so a restarted gateway phone could not change
+its IP until somebody connected it to a computer. Android lets the phone's
+**assistant app** switch airplane mode
+(`ACTION_VOICE_CONTROL_AIRPLANE_MODE`), and the role survives a restart. Proven
+on a Samsung A16, Android 17; a phone with a screen lock is untested.
+
+- **Order:** `AirplaneRoute` (`network/`) uses the assistant route first and
+  Shizuku when DataProxy is not the assistant or that step fails. With neither,
+  the reason names both ("DataProxy is not the assistant app and Shizuku is not
+  running"). The rotation, the restorer and the gateway watchdog all go through
+  it. `ShizukuReconnect` stays for the fallback.
+- **Android only accepts the request from the shown session of the current
+  assistant**, with `startVoiceActivity`. `AssistantSwitch` (`assistant/`,
+  plain Kotlin with JVM tests) asks for the session with `showSession` on every
+  change, so a hidden or destroyed one is replaced, and reads
+  `AIRPLANE_MODE_ON` back for up to 5 s. The session is kept after "on" for the
+  "off" and finished afterwards. Don't let `onTaskFinished` call super, it hides
+  the session.
+- **A late "on" must never happen.** It would take Wi-Fi and cellular down with
+  nobody left to turn them on. What to send is held by the switch, never in the
+  session's arguments: after a timeout or cancellation a session that shows up
+  does nothing. An "on" already sent that nobody waits for is followed by an
+  "off" before the session is closed. Don't remove either.
+- **A session not shown by our own request** (the assist gesture) finishes at
+  once. The recognition service only answers with an error; no microphone
+  permission.
+- **Disabled by default:** the three services are `android:enabled="false"`, so
+  DataProxy is not offered as an assistant on ordinary phones. Only "Set up this
+  phone" enables them, and disables them again when Android refuses the role.
+- **Never retaken silently.** When somebody picks another assistant, nothing
+  takes the role back except that button; the card says the role is gone
+  (`assistant_was_ours` in `dataproxy_prefs` remembers that we had it).
+- Right after a restart the role can be ours before Android has bound
+  `AssistantService`; the reason and the card say so.
+- Shizuku's permission prompt is not shown at proxy start while DataProxy is the
+  assistant.
+
 ## New phone setup
 
 A gateway phone needs more than the Anti-Kill steps. `scripts/new_phone.py`
 does the part that needs a computer; the rest is one button on the **Gateway
 phone** card at the top of Anti-Kill (only when the gateway is switched on).
 
-- **"Set up this phone"** (`util/PhoneSetup.kt`, run through Shizuku): grants
+- **"Set up this phone"** (`util/PhoneSetup.kt`, run through Shizuku): first
+  makes DataProxy the assistant app (enables the services, `cmd role
+  add-role-holder`, read back with `isActiveService` for up to 5 s), then grants
   `WRITE_SECURE_SETTINGS`, removes only `wifi` from Settings.Global
   `airplane_mode_radios` (so an IP change does not take Wi-Fi, and with it the
   gateway, down), grants `POST_NOTIFICATIONS` (API 33+) and exempts the app
@@ -488,12 +530,15 @@ phone** card at the top of Anti-Kill (only when the gateway is switched on).
   PhoneSetupState.kt`), a pure function with JVM tests; `MainViewModel`
   gathers the facts every 1.5 s while the screen is in front. With Shizuku
   off it cannot ask for the permission, so it shows what Shizuku said last
-  (`ShizukuShell.remember`).
+  (`ShizukuShell.remember`). It warns (amber) only when neither the assistant
+  route nor Shizuku can change the IP; on a phone that is set up Shizuku reads
+  green when off and its permission row is hidden.
 - **`ShizukuShell`** (`network/`) is the only place that runs commands;
-  `AirplaneToggle` uses it too.
+  `AirplaneToggle` uses it for the fallback.
 - **Why `ShizukuReconnect` exists:** when Shizuku is started while DataProxy
   already runs in the background, its server's binder does not reach us (seen
-  on Android 17), so IP change stayed unavailable until the app was opened.
+  on Android 17), so IP change through Shizuku stayed unavailable until the app was
+  opened.
   While the proxy runs without a connection, the app broadcasts
   `REQUEST_BINDER` to the Shizuku app at start and every 30 s (the card does
   the same while it is open). The answer comes as transaction 1 on our own

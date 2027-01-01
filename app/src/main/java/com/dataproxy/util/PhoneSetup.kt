@@ -5,16 +5,21 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import com.dataproxy.assistant.AssistantAirplane
+import com.dataproxy.network.CommandResult
 import com.dataproxy.network.Shell
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.lang.reflect.InvocationTargetException
 
 /** What "Set up this phone" does, in the order it does it. */
-enum class SetupStep { SecureSettings, WifiRadios, Notifications, Battery }
+enum class SetupStep { Assistant, SecureSettings, WifiRadios, Notifications, Battery }
 
 /** What the phone itself reports. Every setup step is read back through this. */
 interface PhoneReads {
     val sdk: Int
+    /** Android's own check that DataProxy is the current assistant app. */
+    fun isAssistant(): Boolean
     fun hasSecureSettings(): Boolean
     /** Settings.Global `airplane_mode_radios`: what airplane mode switches off. */
     fun airplaneRadios(): String?
@@ -23,6 +28,10 @@ interface PhoneReads {
 }
 
 private const val WIFI = "wifi"
+
+/** Android applies the assistant role with a delay. */
+private const val ASSISTANT_WAIT_MS = 5_000L
+private const val ASSISTANT_POLL_MS = 100L
 
 private fun isWifi(entry: String) = entry.trim() == WIFI
 
@@ -65,6 +74,9 @@ class PhoneSetup(
     private val shell: Shell,
     private val reads: PhoneReads,
     private val packageName: String,
+    /** Turns our assistant services on or off; the manifest ships them off. */
+    private val enableAssistant: (Boolean) -> Unit,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
 ) {
     /** Runs every step, a failure stops none, and returns why each failed one did. */
     suspend fun run(): Map<SetupStep, String> {
@@ -85,13 +97,36 @@ class PhoneSetup(
     /** Null when the step is in place afterwards, else why it is not. */
     private suspend fun runStep(step: SetupStep): String? {
         if (done(step)) return null
+        if (step == SetupStep.Assistant) return becomeAssistant()
         val result = shell.run(command(step))
         if (done(step)) return null
+        return notApplied(result)
+    }
+
+    private suspend fun becomeAssistant(): String? {
+        try {
+            enableAssistant(true)
+            val result = shell.run(command(SetupStep.Assistant))
+            var waited = 0L
+            while (!reads.isAssistant()) {
+                if (waited >= ASSISTANT_WAIT_MS) return notApplied(result)
+                pause(ASSISTANT_POLL_MS)
+                waited += ASSISTANT_POLL_MS
+            }
+            return null
+        } finally {
+            // Refused or cut off: DataProxy must not stay on the list of assistants.
+            if (!reads.isAssistant()) enableAssistant(false)
+        }
+    }
+
+    private fun notApplied(result: CommandResult): String {
         val said = result.output.ifEmpty { "no output" }
         return "Android did not apply it (exit code ${result.exitCode}, $said)"
     }
 
     private fun done(step: SetupStep): Boolean = when (step) {
+        SetupStep.Assistant -> reads.isAssistant()
         SetupStep.SecureSettings -> reads.hasSecureSettings()
         SetupStep.WifiRadios -> keepsWifi(reads.airplaneRadios())
         SetupStep.Notifications -> reads.sdk < Build.VERSION_CODES.TIRAMISU || reads.notificationsAllowed()
@@ -99,6 +134,8 @@ class PhoneSetup(
     }
 
     private fun command(step: SetupStep): List<String> = when (step) {
+        SetupStep.Assistant ->
+            listOf("cmd", "role", "add-role-holder", "android.app.role.ASSISTANT", packageName)
         SetupStep.SecureSettings ->
             listOf("pm", "grant", packageName, "android.permission.WRITE_SECURE_SETTINGS")
         SetupStep.WifiRadios -> {
@@ -118,6 +155,8 @@ class PhoneSetup(
 
 class AndroidPhoneReads(private val context: Context) : PhoneReads {
     override val sdk: Int get() = Build.VERSION.SDK_INT
+
+    override fun isAssistant(): Boolean = AssistantAirplane.isRole(context)
 
     override fun hasSecureSettings(): Boolean =
         context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==

@@ -84,6 +84,37 @@
                 android:value="User-controlled SOCKS5 proxy that pins traffic to the cellular network; the service must stay alive to hold the cellular Network handle and keep the listener accepting client connections." />
         </service>
 
+        <!-- The assistant app parts, so airplane mode can be switched without
+             Shizuku (see AssistantAirplane). Disabled until "Set up this
+             phone" enables them, so DataProxy is not offered as an assistant
+             on ordinary phones. -->
+        <service
+            android:name=".assistant.AssistantService"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/assistant" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".assistant.AssistantSessionService"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".assistant.AssistantRecognitionService"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".service.BootReceiver"
             android:exported="true">

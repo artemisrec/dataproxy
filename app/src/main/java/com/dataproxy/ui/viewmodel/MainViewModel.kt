@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dataproxy.assistant.AssistantAirplane
 import com.dataproxy.network.CellularNetworkProvider
 import com.dataproxy.network.CellularTechMonitor
 import com.dataproxy.network.GatewayEndpoint
@@ -293,8 +294,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ShizukuBinderRequest.send(app)
             }
             ShizukuShell.remember(app)
+            val assistant = phoneReads.isAssistant()
             PhoneSetupFacts(
                 gatewayEnabled = _gatewayEnabled.value,
+                assistant = assistant,
+                assistantStarting = assistant && !AssistantAirplane.active(app),
+                wasAssistant = AssistantAirplane.wasRole(app),
                 shizuku = shizuku,
                 allowedBefore = ShizukuShell.allowedBefore(app),
                 restartedSinceShizuku = ShizukuShell.restartedSinceSeen(app),
@@ -318,7 +323,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 updatePhoneSetup()
-                val setup = PhoneSetup(ShizukuShell, phoneReads, getApplication<Application>().packageName)
+                val app = getApplication<Application>()
+                val setup = PhoneSetup(
+                    ShizukuShell, phoneReads, app.packageName,
+                    enableAssistant = { AssistantAirplane.setComponentsEnabled(app, it) },
+                )
                 setupFailures = withContext(Dispatchers.Default) { setup.run() }
             } finally {
                 setupRunning = false

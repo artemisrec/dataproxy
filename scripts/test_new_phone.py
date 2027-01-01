@@ -210,6 +210,9 @@ class FullRun(Base):
             "power button",
             '"Allow all the time"',
             '"Set up this phone"',
+            "assistant app instead of Google",
+            "also after a restart",
+            "--start-shizuku",
         ):
             self.assertIn(line, out)
 
@@ -373,6 +376,15 @@ class StartShizuku(Base):
         self.assertEqual(self.adb.opened()[-1], f"{DEBUG}/com.dataproxy.MainActivity")
         self.assertIn("shizuku server: done, started", out)
         self.assertNotIn("Left to do", out)
+
+    def test_help_says_it_is_only_the_fallback(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            new_phone.main(["--help"])
+        self.assertIn(
+            "needed only when DataProxy could not become the phone's assistant app",
+            " ".join(out.getvalue().split()),
+        )
 
     def test_server_already_running(self):
         self.adb.server_up = True

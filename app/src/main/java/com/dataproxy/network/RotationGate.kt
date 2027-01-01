@@ -19,7 +19,7 @@ class RotationGate(
         data class Started(val job: Job) : Attempt
         /** Another rotation is running. */
         data object Busy : Attempt
-        /** [IpRotator.blocker] named a reason, such as Shizuku not running. */
+        /** [IpRotator.blocker] named a reason, such as no way to switch airplane mode. */
         data class Blocked(val reason: String) : Attempt
     }
 

@@ -11,7 +11,7 @@ package com.dataproxy.network
  * caller's job ([RotationGate], shared by ControlServer and GatewayTunnel).
  */
 class IpRotator(
-    /** Why rotation cannot run (e.g. Shizuku not running), or null. */
+    /** Why rotation cannot run (e.g. no way to switch airplane mode), or null. */
     val blocker: () -> String?,
     /** Public IPv4 over the current cellular network, null when there is none. */
     private val currentIp: suspend () -> String?,
