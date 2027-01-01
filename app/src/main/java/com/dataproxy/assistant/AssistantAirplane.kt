@@ -30,11 +30,9 @@ object AssistantAirplane {
 
     /** Android's own check: DataProxy is the current assistant. */
     fun isRole(context: Context): Boolean =
-        runCatching {
-            VoiceInteractionService.isActiveService(
-                context, ComponentName(context, AssistantService::class.java),
-            )
-        }.getOrDefault(false)
+        VoiceInteractionService.isActiveService(
+            context, ComponentName(context, AssistantService::class.java),
+        )
 
     /** The assistant route works now: we hold the role and Android has started our service. */
     fun active(context: Context): Boolean = problem(context) == null

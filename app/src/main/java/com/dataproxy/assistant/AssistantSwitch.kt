@@ -101,7 +101,7 @@ class AssistantSwitch(
         val request = pending
         if (request == null || request.id != requestId) {
             // The assist gesture, or a request whose caller gave up.
-            if (session !== held) session.close()
+            if (session !== held) finish(session)
             return
         }
         held = session
@@ -145,6 +145,10 @@ class AssistantSwitch(
     private fun close() {
         val session = held ?: return
         held = null
+        finish(session)
+    }
+
+    private fun finish(session: SwitchSession) {
         try {
             session.close()
         } catch (e: Exception) {
